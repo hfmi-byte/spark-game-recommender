@@ -1,0 +1,2 @@
+data_root = "data"
+spark_master = "local[2]"

@@ -1,0 +1,25 @@
+[experiment]
+seed = 42
+min_games = 5
+k = 10
+pool = 30
+neighbors = 50
+history_cap = 100
+term_cap = 500
+rrf_offset = 60
+mmr = [0.3, 0.6, 0.9]
+shuffle_partitions = 8
+
+[als]
+rank = 8
+maxIter = 5
+regParam = 0.1
+alpha = 20.0
+numUserBlocks = 4
+numItemBlocks = 4
+
+[weights]
+popularity = 0.7
+itemcf = 1.0
+als_binary = 1.0
+content = 1.0
