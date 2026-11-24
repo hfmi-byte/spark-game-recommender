@@ -1,0 +1,154 @@
+import os
+import shutil
+import sys
+
+import pytest
+
+pytest.importorskip("numpy")
+pytest.importorskip("pyspark")
+from pyspark.sql import SparkSession  # noqa: E402
+
+from game_recommender.evaluation.metrics import evaluate  # noqa: E402
+from game_recommender.evaluation.split import split_interactions  # noqa: E402
+from game_recommender.preprocessing.steam import preprocess  # noqa: E402
+from game_recommender.ranking.hybrid import fuse, rerank  # noqa: E402
+from game_recommender.recommenders.spark import (  # noqa: E402
+    content_neighbors,
+    fit_als,
+    itemcf_neighbors,
+    neighbor_candidates,
+    popularity,
+    recommend_als,
+)
+
+pytestmark = pytest.mark.spark
+
+
+@pytest.fixture(scope="module")
+def spark():
+    if not os.getenv("JAVA_HOME") and not shutil.which("java"):
+        pytest.skip("Java 17 or 21 is required for Spark")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("PYSPARK_PYTHON", sys.executable)
+        patch.setenv("SPARK_LOCAL_IP", "127.0.0.1")
+        session = (
+            SparkSession.builder.master("local[2]")
+            .appName("course-tests")
+            .config("spark.sql.shuffle.partitions", 2)
+            .config("spark.ui.enabled", "false")
+            .getOrCreate()
+        )
+        session.sparkContext.setLogLevel("ERROR")
+        try:
+            yield session
+        finally:
+            session.stop()
+
+
+@pytest.fixture
+def train(spark):
+    return spark.createDataFrame(
+        [("u", "a", 12), ("v", "a", 28), ("v", "b", 10), ("w", "c", 4)],
+        ["user_id", "game_id", "playtime_minutes"],
+    )
+
+
+@pytest.fixture
+def games(spark):
+    return spark.createDataFrame(
+        [("a", ["rpg"], ["solo"]), ("b", ["rpg"], ["solo"]), ("c", ["sports"], ["team"])],
+        ["game_id", "genres", "tags"],
+    )
+
+
+def test_preprocess_legacy_duplicate_and_missing_metadata(spark, tmp_path):
+    items = tmp_path / "items.jsonl"
+    items.write_text(
+        "{'user_id':' u ', 'items':[{'item_id': 1, 'playtime_forever': 2}, "
+        "{'item_id': '1', 'playtime_forever': 3}, {'item_id': '2', 'playtime_forever': 0}, "
+        "{'item_id': '3', 'playtime_forever': 9}, {'item_id': '4', 'playtime_forever': -1}]}\n"
+        "malformed\n",
+        encoding="utf-8",
+    )
+    metadata = tmp_path / "games.jsonl"
+    metadata.write_text('{"id":"1","app_name":"A","tags":[" RPG ","rpg"]}\n', encoding="utf-8")
+    output = str(tmp_path / "out")
+    preprocess(spark, str(items), str(metadata), output)
+    assert {
+        row.game_id: row.playtime_minutes for row in spark.read.parquet(output + "/owned").collect()
+    } == {
+        "1": 3,
+        "2": 0,
+        "3": 9,
+        "4": None,
+    }
+    quality = spark.read.parquet(output + "/quality").first()
+    assert (quality.duplicates, quality.parse_errors, quality.invalid_playtime_rows) == (1, 1, 1)
+    assert quality.metadata_rate == quality.tag_rate == 0.5
+
+
+def test_reproducible_split_and_low_activity(spark, train):
+    other = spark.createDataFrame([("z", str(i), i + 1) for i in range(5)], train.schema)
+    all_interactions = train.union(other)
+    first = split_interactions(all_interactions, 42).collect()
+    assert set(first) == set(split_interactions(all_interactions.repartition(2), 42).collect())
+    assert all(row.split == "train" for row in first if row.user_id != "z")
+    assert sorted(row.split for row in first if row.user_id == "z") == [
+        "test",
+        "train",
+        "train",
+        "train",
+        "validation",
+    ]
+
+
+def test_itemcf_and_content_filter_seen(spark, train, games):
+    users = spark.createDataFrame([("u",)], ["user_id"])
+    neighbors = itemcf_neighbors(train, 10, 10)
+    assert neighbors.where("seed_game = 'a'").first().score == pytest.approx(1 / 2**0.5)
+    for method, frame in (
+        ("itemcf", neighbors),
+        ("content", content_neighbors(games, train, 10, 10)),
+    ):
+        assert [
+            row.game_id for row in neighbor_candidates(frame, train, users, method, 5).collect()
+        ] == ["b"]
+    assert [row.game_id for row in popularity(train, users, 2).orderBy("rank").collect()] == [
+        "b",
+        "c",
+    ]
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_als_save_load_and_cold_start(spark, train, tmp_path, weighted):
+    model = str(tmp_path / "als")
+    fit_als(
+        train,
+        model,
+        weighted,
+        {
+            "rank": 2,
+            "maxIter": 2,
+            "seed": 42,
+            "numUserBlocks": 2,
+            "numItemBlocks": 2,
+        },
+    )
+    users = spark.createDataFrame([("u",), ("unknown",)], ["user_id"])
+    rows = recommend_als(train, users, model, "als", 3).collect()
+    assert {(row.user_id, row.game_id) for row in rows} == {("u", "b"), ("u", "c")}
+
+
+def test_fusion_mmr_and_metrics(spark, train, games):
+    users = spark.createDataFrame([("u",)], ["user_id"])
+    base = popularity(train, users, 3)
+    blended = fuse([base], 3, 60, {"popularity": 2.0})
+    assert blended.orderBy("rank").first().score == pytest.approx(2 / 61)
+    ranked = rerank(blended, games, 2, 0.6)
+    truth = spark.createDataFrame([("u", "c"), ("v", "unreachable")], ["user_id", "game_id"])
+    result = evaluate(ranked, truth, train.select("game_id").distinct(), games, 2)
+    assert result["recall"] == pytest.approx(0.5)
+    assert result["ndcg"] == pytest.approx(0.5 / 1.5849625007)
+    assert result["coverage"] == pytest.approx(2 / 3)
+    assert result["ild"] == 1.0
+    assert result["unreachable_relevant"] == 1

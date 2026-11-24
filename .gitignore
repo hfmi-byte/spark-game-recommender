@@ -1,0 +1,58 @@
+# Python and tooling
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage*
+htmlcov/
+build/
+dist/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+/configs/*.local.*
+/configs/secrets/
+*.pem
+*.key
+*.keytab
+
+# Datasets and generated artifacts
+/data/*
+!/data/samples/
+/data/samples/*
+!/data/samples/README.md
+!/data/samples/steam_items.jsonl
+*.json.gz
+*.parquet
+*.pickle
+*.pkl
+*.joblib
+/models/
+/artifacts/
+/experiments/outputs/
+/experiments/runs/
+
+# Local Spark
+spark-warehouse/
+metastore_db/
+derby.log
+spark-events/
+spark-local/
+checkpoint/
+*.log
+
+# Frontend
+node_modules/
+.vite/
+
+# Runtime stores and Spark diagnostics
+*.sqlite
+*.sqlite-*
+/hs_err_pid*.log

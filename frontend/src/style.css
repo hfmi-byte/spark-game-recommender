@@ -1,0 +1,37 @@
+:root { font-family: "Noto Sans SC", system-ui, sans-serif; color: #152a25; background: #f2f6f4; line-height: 1.5; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.shell { width: min(1120px, calc(100% - 40px)); margin-inline: auto; }
+header { background: #102e2a; color: #fff; padding: 40px 0; }
+.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+h1, h2, h3, p { margin: 0 0 12px; }
+h1 { font-size: clamp(24px, 4vw, 38px); letter-spacing: -.035em; }
+.heading p { color: #b2d0c7; margin: 0; }
+.mode { background: #d5f2db; color: #174c3d; padding: 6px 12px; border-radius: 6px; font-size: 14px; }
+nav { display: flex; gap: 8px; overflow-x: auto; padding: 16px 0; }
+button, input, select { font: inherit; }
+button { background: #166659; color: white; padding: 9px 14px; border-radius: 7px; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
+button:disabled { opacity: .6; cursor: wait; }
+nav button { background: white; color: #154338; border-color: #d9e7e0; }
+nav button.active { background: #166659; color: #fff; }
+main { padding: 12px 0 48px; }
+.cards, .columns { display: grid; gap: 16px; }
+.cards { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 16px 0; }
+.columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+article { border: 1px solid #dce8e1; background: white; border-radius: 12px; padding: 20px; min-width: 0; overflow-x: auto; }
+.cards strong { display: block; margin-top: 8px; font-size: 2rem; }
+dl { display: grid; grid-template-columns: minmax(140px, 190px) 1fr; gap: 10px; }
+dd { margin: 0; font-weight: 650; }
+form, .controls { display: flex; gap: 14px; flex-wrap: wrap; align-items: end; margin: 14px 0 18px; }
+label { display: grid; gap: 5px; font-size: 14px; font-weight: 600; }
+input, select { border: 1px solid #b6cdc5; border-radius: 7px; padding: 8px 10px; background: white; color: #162e28; max-width: 100%; }
+input[type=number] { width: 85px; }
+input[type=range] { accent-color: #166659; }
+li { margin-bottom: 6px; }
+small { color: #516861; }
+.chart { width: 100%; height: 290px; }
+table { width: 100%; min-width: 410px; border-collapse: collapse; }
+th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid #e0ebe5; }
+.error { padding: 12px; color: #842517; background: #ffede9; border-radius: 8px; }
+.link { background: none; color: #125d50; text-decoration: underline; padding: 0; white-space: normal; }
+.matches { display: flex; flex-wrap: wrap; list-style: none; gap: 12px; padding: 0; }
