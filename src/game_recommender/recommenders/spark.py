@@ -1,5 +1,7 @@
 """Distributed batch recommenders using a shared candidate schema."""
 
+from collections.abc import Iterator
+
 from pyspark.ml.feature import StringIndexer
 from pyspark.ml.recommendation import ALS, ALSModel
 from pyspark.sql import DataFrame, Window
@@ -27,20 +29,31 @@ def popularity_scores(train: DataFrame) -> DataFrame:
     return train.groupBy("game_id").agg(F.count("*").alias("score"))
 
 
-def popularity(train: DataFrame, users: DataFrame, k: int) -> DataFrame:
-    """Cross join only a prefix sufficient for each user's unseen top K."""
-    largest = (
-        train.join(users, "user_id")
-        .groupBy("user_id")
-        .count()
-        .agg(
-            F.coalesce(F.max("count"), F.lit(0)).alias("maximum"),
+def history_buckets(train: DataFrame, users: DataFrame) -> Iterator[tuple[DataFrame, int]]:
+    """Yield distributed subsets with their actual maximum training history."""
+    counts = train.groupBy("user_id").count()
+    sizes = users.join(counts, "user_id", "left").fillna(0, ["count"])
+    bucket = F.lit(4)
+    for index, limit in reversed(list(enumerate((32, 128, 512, 2048)))):
+        bucket = F.when(F.col("count") <= limit, index).otherwise(bucket)
+    assigned = sizes.withColumn("_bucket", bucket)
+    # Exactly five possible summaries, independent of user cardinality.
+    maxima = assigned.groupBy("_bucket").agg(F.max("count").alias("maximum")).take(5)
+    for row in maxima:
+        yield (
+            assigned.where(F.col("_bucket") == row["_bucket"]).drop("_bucket", "count"),
+            row.maximum,
         )
-        .first()
-        .maximum
-    )
-    prefix = popularity_scores(train).orderBy(F.desc("score"), "game_id").limit(k + largest)
-    return candidates(users.crossJoin(F.broadcast(prefix)), train, "popularity", k)
+
+
+def popularity(train: DataFrame, users: DataFrame, k: int) -> DataFrame:
+    """Cross join a sufficient ordered catalog prefix per history bucket."""
+    ordered = popularity_scores(train).orderBy(F.desc("score"), "game_id")
+    scores = users.limit(0).crossJoin(ordered.limit(0))
+    for subset, maximum in history_buckets(train, users):
+        prefix = ordered.limit(k + maximum)
+        scores = scores.unionByName(subset.crossJoin(F.broadcast(prefix)))
+    return candidates(scores, train, "popularity", k)
 
 
 def itemcf_neighbors(train: DataFrame, max_history: int, neighbors: int) -> DataFrame:
@@ -56,11 +69,21 @@ def itemcf_neighbors(train: DataFrame, max_history: int, neighbors: int) -> Data
         history.withColumnRenamed("game_id", "seed_game")
         .join(history, "user_id")
         .where(
-            F.col("seed_game") != F.col("game_id"),
+            F.col("seed_game") < F.col("game_id"),
         )
         .groupBy("seed_game", "game_id")
         .agg(F.count("*").alias("common"))
     )
+    # Expand both directions after aggregation, without duplicating the join plan.
+    pairs = pairs.select(
+        "common",
+        F.explode(
+            F.array(
+                F.struct("seed_game", "game_id"),
+                F.struct(F.col("game_id").alias("seed_game"), F.col("seed_game").alias("game_id")),
+            )
+        ).alias("edge"),
+    ).select("common", "edge.*")
     scores = (
         pairs.join(support, "game_id")
         .join(
@@ -172,19 +195,38 @@ def recommend_als(
     user_map = spark.read.parquet(f"{output}/user_id")
     game_map = spark.read.parquet(f"{output}/game_id")
     selected = users.join(user_map, "user_id")
-    largest = (
-        train.join(users, "user_id")
-        .groupBy("user_id")
-        .count()
-        .agg(
-            F.coalesce(F.max("count"), F.lit(0)).alias("maximum"),
-        )
-        .first()
-        .maximum
-    )
+    buckets = list(history_buckets(train, selected))
+    if not buckets:
+        empty = train.select(*KEYS, F.lit(0.0).alias("score")).limit(0)
+        return candidates(empty, train, source, k)
+    original_depth = k + max(maximum for _, maximum in buckets)
+    parts = []
+    tied_users = []
+    for subset, maximum in buckets:
+        depth = k + maximum
+        # Probe one extra item when a smaller prefix could split a score tie.
+        probe = depth < original_depth
+        part = model.recommendForUserSubset(subset.select("user_id_idx"), depth + int(probe))
+        if probe:
+            ratings = F.col("recommendations.rating")
+            boundary_tie = F.coalesce(
+                F.get(ratings, depth - 1) == F.get(ratings, depth), F.lit(False)
+            )
+            tied_users.append(part.where(boundary_tie).select("user_id_idx"))
+            part = part.where(~boundary_tie).withColumn(
+                "recommendations", F.slice("recommendations", 1, depth)
+            )
+        parts.append(part)
+    if tied_users:
+        tied = tied_users[0]
+        for subset in tied_users[1:]:
+            tied = tied.unionByName(subset)
+        parts.append(model.recommendForUserSubset(tied, original_depth))
+    hits = parts[0]
+    for part in parts[1:]:
+        hits = hits.unionByName(part)
     scores = (
-        model.recommendForUserSubset(selected, k + largest)
-        .select(
+        hits.select(
             "user_id_idx",
             F.explode("recommendations").alias("hit"),
         )
