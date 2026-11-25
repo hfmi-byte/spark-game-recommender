@@ -73,12 +73,20 @@ def create_app(release: Path | None = None) -> FastAPI:
     @app.get("/api/games/{game_id}")
     def game(game_id: str):
         with database() as db:
+            popularity = db.execute("SELECT score FROM popular WHERE id = ?", (game_id,)).fetchone()
+            players = popularity[0] if popularity else 0
             row = db.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
             if row is None:
-                if not db.execute("SELECT 1 FROM popular WHERE id = ?", (game_id,)).fetchone():
+                if popularity is None:
                     raise HTTPException(404, "游戏不存在")
-                return {"id": game_id, "title": None, "genres": [], "tags": []}
-            return item(row)
+                return {
+                    "id": game_id,
+                    "title": None,
+                    "genres": [],
+                    "tags": [],
+                    "train_players": players,
+                }
+            return {**item(row), "train_players": players}
 
     @app.get("/api/games/{game_id}/similar")
     def similar(

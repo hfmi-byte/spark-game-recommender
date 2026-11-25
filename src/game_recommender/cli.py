@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pyspark.sql import SparkSession
 
+from game_recommender import study
 from game_recommender.analytics.behavior import distributions, profiles
 from game_recommender.config import load_settings
 from game_recommender.evaluation.metrics import evaluate
@@ -38,6 +39,11 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
     spark_path = args.spark_output.rstrip("/")
     output = Path(args.report)
     output.mkdir(parents=True, exist_ok=True)
+    if any(
+        (output / name).exists()
+        for name in ("metrics.json", "metrics.csv", "run.json", "release.sqlite")
+    ):
+        raise FileExistsError(f"choose a fresh report directory: {output}")
     overall = time.perf_counter()
 
     def read(name):
@@ -110,7 +116,11 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
             [frame for name, frame in recommendations.items() if name != "als_weighted"],
             pool,
             settings["rrf_offset"],
-            config.get("weights", {}),
+            {
+                name: config.get("weights", {}).get(name, 1.0)
+                for name in recommendations
+                if name != "als_weighted"
+            },
         ),
     )
     recommendations["hybrid"] = hybrid
@@ -141,12 +151,6 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
         writer.writerows(rows)
     (output / "metrics.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
 
-    profile = materialize(profiles(owned, games), "profiles")
-    summaries = {
-        name: [row.asDict() for row in frame.collect()]
-        for name, frame in distributions(profile, games, positive).items()
-    }
-    summaries["quality"] = read("quality").first().asDict()
     manifest = {
         "mode": args.mode,
         "master": spark.sparkContext.master,
@@ -158,21 +162,28 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
         "timings_seconds": timings,
         "default_parallelism": spark.sparkContext.defaultParallelism,
     }
-    publish_start = time.perf_counter()
-    publish(
-        output / "release.sqlite",
-        games,
-        profile,
-        popularity_scores(train),
-        itemcf,
-        content,
-        recommendations,
-        summaries,
-        rows,
-        manifest,
-    )
-    manifest["publish_seconds"] = time.perf_counter() - publish_start
-    manifest["release_bytes"] = (output / "release.sqlite").stat().st_size
+    if not args.skip_publish:
+        profile = materialize(profiles(owned, games), "profiles")
+        summaries = {
+            name: [row.asDict() for row in frame.collect()]
+            for name, frame in distributions(profile, games, positive).items()
+        }
+        summaries["quality"] = read("quality").first().asDict()
+        publish_start = time.perf_counter()
+        publish(
+            output / "release.sqlite",
+            games,
+            profile,
+            popularity_scores(train),
+            itemcf,
+            content,
+            recommendations,
+            summaries,
+            rows,
+            manifest,
+        )
+        manifest["publish_seconds"] = time.perf_counter() - publish_start
+        manifest["release_bytes"] = (output / "release.sqlite").stat().st_size
     manifest["elapsed_seconds"] = time.perf_counter() - overall
     (output / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -186,9 +197,13 @@ def main() -> None:
     for flag in ("items", "games", "output"):
         etl.add_argument(f"--{flag}", required=True)
     run = subparsers.add_parser("experiment")
-    for flag in ("processed", "spark-output", "report"):
-        run.add_argument(f"--{flag}", required=True)
-    run.add_argument("--mode", choices=["synthetic", "steam"], required=True)
+    prepare = subparsers.add_parser("prepare-study")
+    for command in (prepare, run):
+        for flag in ("processed", "spark-output", "report"):
+            command.add_argument(f"--{flag}", required=True)
+        command.add_argument("--mode", choices=["synthetic", "steam"], required=True)
+    run.add_argument("--skip-publish", action="store_true")
+    study.arguments(subparsers.add_parser("study"))
     args = parser.parse_args()
     with Path(args.config).open("rb") as handle:
         config = tomllib.load(handle)
@@ -204,6 +219,10 @@ def main() -> None:
     try:
         if args.command == "preprocess":
             preprocess(spark, args.items, args.games, args.output)
+        elif args.command == "prepare-study":
+            study.prepare(spark, args, config)
+        elif args.command == "study":
+            study.Study(spark, args, config).run()
         else:
             experiment(spark, args, config)
     finally:

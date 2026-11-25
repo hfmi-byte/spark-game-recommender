@@ -14,11 +14,29 @@ let observer
 
 function draw() {
   chart?.setOption({
-    grid: { left: 48, right: 20, top: 16, bottom: 70 },
+    animation: false,
+    textStyle: { color: '#c4d2dd' },
+    grid: { left: 42, right: 14, top: 16, bottom: 50 },
     tooltip: { trigger: 'axis' },
-    xAxis: { type: 'category', data: props.labels, axisLabel: { rotate: 30, hideOverlap: true } },
-    yAxis: { type: 'value' },
-    series: [{ name: props.label, type: 'bar', data: props.values, itemStyle: { color: '#187b71', borderRadius: [4, 4, 0, 0] } }],
+    xAxis: {
+      type: 'category',
+      data: props.labels,
+      axisLabel: { rotate: 20, hideOverlap: true, color: '#b6c5d0' },
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: { color: '#b6c5d0' },
+      splitLine: { lineStyle: { color: '#354451' } },
+    },
+    series: [
+      {
+        name: props.label,
+        type: 'bar',
+        data: props.values,
+        barMaxWidth: 44,
+        itemStyle: { color: '#84aec6' },
+      },
+    ],
   })
 }
 onMounted(() => {
@@ -28,7 +46,10 @@ onMounted(() => {
   draw()
 })
 watch(() => [props.labels, props.values, props.label], draw)
-onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose() })
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  chart?.dispose()
+})
 </script>
 
 <template><div ref="container" class="chart" role="img" :aria-label="label"></div></template>

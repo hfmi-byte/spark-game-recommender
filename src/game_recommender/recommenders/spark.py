@@ -239,3 +239,30 @@ def recommend_als(
         .join(game_map, "game_id_idx")
     )
     return candidates(scores, train, source, k)
+
+
+def content_candidates(
+    neighbors: DataFrame,
+    train: DataFrame,
+    users: DataFrame,
+    k: int,
+    weighting: str,
+    normalize: bool,
+) -> DataFrame:
+    """Aggregate bounded cosine neighbors, optionally normalizing each seed's vote mass."""
+    if weighting not in {"binary", "playtime"}:
+        raise ValueError("history weighting must be binary or playtime")
+    if normalize:
+        neighbors = neighbors.withColumn(
+            "score", F.col("score") / F.sum("score").over(Window.partitionBy("seed_game"))
+        )
+    weight = F.log1p("playtime_minutes") if weighting == "playtime" else F.lit(1.0)
+    history = train.join(users, "user_id").select(
+        "user_id", F.col("game_id").alias("seed_game"), weight.alias("weight")
+    )
+    scores = (
+        history.join(neighbors, "seed_game")
+        .groupBy(*KEYS)
+        .agg(F.sum(F.col("weight") * F.col("score")).alias("score"))
+    )
+    return candidates(scores, train, "content", k)

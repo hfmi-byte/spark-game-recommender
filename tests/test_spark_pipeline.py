@@ -206,3 +206,103 @@ def test_bucketed_als_matches_legacy_depth(spark, tmp_path):
             expected.append((name, rank, game, score))
     result = recommend_als(train, users, path, "als", 4).collect()
     assert sorted((r.user_id, r.rank, r.game_id, r.score) for r in result) == sorted(expected)
+
+
+def test_diversity_uncertainty_and_zero_weight(spark, games):
+    from game_recommender.ranking.hybrid import fuse
+
+    # One missing catalog row, two tagged and disjoint items.
+    rows = [
+        ("u", "a", 2.0, 1, "itemcf"),
+        ("u", "c", 1.5, 2, "itemcf"),
+        ("u", "absent", 1.0, 3, "itemcf"),
+    ]
+    frame = spark.createDataFrame(rows, ["user_id", "game_id", "score", "rank", "source"])
+    other = spark.createDataFrame(
+        [("u", "x", 4.0, 1, "content"), ("u", "y", 3.0, 1, "popularity")], frame.schema
+    )
+    result = fuse([frame, other], 5, 60, {"itemcf": 1, "content": 0})
+    assert {r.game_id for r in result.collect()} == {"a", "c", "absent"}
+    truth = spark.createDataFrame([("u", "a")], ["user_id", "game_id"])
+    metrics = evaluate(result, truth, frame.select("game_id"), games, 3)
+    assert metrics["metadata_rate"] == metrics["tag_rate"] == pytest.approx(2 / 3)
+    assert metrics["valid_pair_rate"] == metrics["ild_lower_bound"] == pytest.approx(1 / 3)
+    assert metrics["ild_partial_lists"] == 1
+    assert metrics["ild_complete_lists"] is None
+
+
+def test_study_reuses_validation_and_freezes_final(spark, tmp_path, train, games):
+    import argparse
+    import json
+
+    from pyspark.sql import functions as F
+
+    from game_recommender.study import Study, arguments
+
+    parser = argparse.ArgumentParser()
+    arguments(parser)
+    root, processed = tmp_path / "base", tmp_path / "processed"
+    train.write.parquet(str(processed / "owned"))
+    games.write.parquet(str(processed / "games"))
+    split = train.withColumn("split", F.lit("train")).unionByName(
+        spark.createDataFrame(
+            [("u", "b", 1, "validation"), ("u", "c", 1, "test")],
+            ["user_id", "game_id", "playtime_minutes", "split"],
+        )
+    )
+    split.write.parquet(str(root / "split"))
+    config = {"experiment": {"seed": 42, "min_games": 3, "pool": 2, "k": 1, "mmr": []}}
+    manifest = tmp_path / "run.json"
+    manifest.write_text(
+        json.dumps({"config": config, "spark_output": str(root), "processed": str(processed)})
+    )
+
+    def make(task, name, *extra):
+        args = parser.parse_args(
+            [
+                task,
+                "--base-run",
+                str(root),
+                "--base-manifest",
+                str(manifest),
+                "--report",
+                str(tmp_path / (name + "-report")),
+                "--spark-output",
+                str(tmp_path / name),
+                *extra,
+            ]
+        )
+        return Study(spark, args, config)
+
+    trial = make("popularity", "validation")
+    trial.run()
+    assert trial.rows[0]["split"] == "validation"
+    assert trial.rows[0]["recall"] == 1
+    receipt = tmp_path / "validation-report/popularity.json"
+    final = make("final", "test", "--input", str(receipt))
+    final.run()
+    assert final.rows[0]["split"] == "test"
+    assert final.rows[0]["recall"] == 0
+    with pytest.raises(FileExistsError):
+        trial.run()
+    bad = json.loads(receipt.read_text())
+    bad["identity"] = "different-split"
+    receipt.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="incompatible trial"):
+        final.read_candidate(str(receipt))
+
+
+def test_normalized_history_changes_vote_mass(spark):
+    from game_recommender.recommenders.spark import content_candidates
+
+    train = spark.createDataFrame(
+        [("u", "a", 120), ("u", "b", 1)], ["user_id", "game_id", "playtime_minutes"]
+    )
+    users = train.select("user_id").distinct()
+    edges = spark.createDataFrame(
+        [("a", "x", 0.5), ("a", "y", 0.5), ("b", "z", 0.8)], ["seed_game", "game_id", "score"]
+    )
+    normalized = content_candidates(edges, train, users, 3, "binary", True)
+    assert normalized.orderBy("rank").first().game_id == "z"
+    weighted = content_candidates(edges, train, users, 3, "playtime", True)
+    assert weighted.orderBy("rank").first().game_id == "x"

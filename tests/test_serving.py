@@ -67,3 +67,13 @@ def test_api_reads_release_and_falls_back(tmp_path):
     assert response["items"][0]["id"] == "a"
     assert client.get("/api/statistics").json()["quality"]["users"] == 1
     assert client.get("/api/experiments").json()["metrics"] == []
+
+
+def test_missing_tag_policy_does_not_reward_unknown_similarity():
+    pool = [
+        {"game_id": "a", "features": ["x"], "score": 1.0},
+        {"game_id": "b", "features": [], "score": 0.9},
+        {"game_id": "c", "features": ["y"], "score": 0.5},
+    ]
+    assert mmr(pool, 2, 0)[1]["game_id"] == "b"
+    assert mmr(pool, 2, 0, missing_similarity=0.5)[1]["game_id"] == "c"
