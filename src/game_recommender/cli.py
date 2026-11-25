@@ -158,6 +158,7 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
         "timings_seconds": timings,
         "default_parallelism": spark.sparkContext.defaultParallelism,
     }
+    publish_start = time.perf_counter()
     publish(
         output / "release.sqlite",
         games,
@@ -170,6 +171,8 @@ def experiment(spark: SparkSession, args, config: dict) -> None:
         rows,
         manifest,
     )
+    manifest["publish_seconds"] = time.perf_counter() - publish_start
+    manifest["release_bytes"] = (output / "release.sqlite").stat().st_size
     manifest["elapsed_seconds"] = time.perf_counter() - overall
     (output / "run.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 

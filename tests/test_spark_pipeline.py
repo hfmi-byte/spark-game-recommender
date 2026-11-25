@@ -152,3 +152,57 @@ def test_fusion_mmr_and_metrics(spark, train, games):
     assert result["coverage"] == pytest.approx(2 / 3)
     assert result["ild"] == 1.0
     assert result["unreachable_relevant"] == 1
+
+
+def test_history_buckets_match_global_prefix(spark):
+    from game_recommender.recommenders.spark import history_buckets
+
+    lengths = {"short": 2, "medium": 34, "long": 130}
+    rows = [(user, str(i), 1) for user, length in lengths.items() for i in range(length)]
+    training = spark.createDataFrame(rows, ["user_id", "game_id", "playtime_minutes"])
+    users = spark.createDataFrame([(u,) for u in [*lengths, "cold"]], ["user_id"])
+    assert sorted(maximum for _, maximum in history_buckets(training, users)) == [2, 34, 130]
+    from collections import Counter
+
+    scores = Counter(game for _, game, _ in rows)
+    ordered = sorted(scores, key=lambda game: (-scores[game], game))
+    actual = popularity(training, users, 4).collect()
+    for user in [*lengths, "cold"]:
+        seen = {game for owner, game, _ in rows if owner == user}
+        expected = [game for game in ordered if game not in seen][:4]
+        ranked = sorted((r.rank, r.game_id, r.score) for r in actual if r.user_id == user)
+        assert ranked == [(i, game, scores[game]) for i, game in enumerate(expected, 1)]
+
+
+def test_bucketed_als_matches_legacy_depth(spark, tmp_path):
+    from pyspark.ml.recommendation import ALSModel
+
+    lengths = {"light": 3, "heavy": 36, "catalog": 45}
+    rows = [(u, str(i), 1 + (i * 7) % 13) for u, size in lengths.items() for i in range(size)]
+    train = spark.createDataFrame(rows, ["user_id", "game_id", "playtime_minutes"])
+    users = spark.createDataFrame([("light",), ("heavy",), ("cold",)], ["user_id"])
+    path = str(tmp_path / "bucket-model")
+    fit_als(
+        train,
+        path,
+        True,
+        {"rank": 2, "maxIter": 2, "seed": 42, "numUserBlocks": 2, "numItemBlocks": 2},
+    )
+    user_map = spark.read.parquet(path + "/user_id")
+    game_map = {r.game_id_idx: r.game_id for r in spark.read.parquet(path + "/game_id").collect()}
+    names = {r.user_id_idx: r.user_id for r in user_map.collect()}
+    reference = ALSModel.load(path + "/model").recommendForUserSubset(
+        users.join(user_map, "user_id"), 40
+    )
+    expected = []
+    for row in reference.collect():
+        name = names[row.user_id_idx]
+        unseen = [
+            (game_map[r.game_id_idx], r.rating)
+            for r in row.recommendations
+            if int(game_map[r.game_id_idx]) >= lengths[name]
+        ]
+        for rank, (game, score) in enumerate(sorted(unseen, key=lambda x: (-x[1], x[0]))[:4], 1):
+            expected.append((name, rank, game, score))
+    result = recommend_als(train, users, path, "als", 4).collect()
+    assert sorted((r.user_id, r.rank, r.game_id, r.score) for r in result) == sorted(expected)
