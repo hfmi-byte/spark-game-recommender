@@ -1,6 +1,6 @@
 # ECS 展示元数据补全
 
-本流程读取首次全量实验使用的原始拥有记录和已经发布的 SQLite，在新目录生成展示快照。独立命令只需要 Spark 扫描原始拥有记录一次任务，以及提交机本地 SQLite 文件的读取权限。无需重新划分数据、训练模型或评价。请预留容纳一份完整 SQLite 副本和名称索引的空间。
+本流程读取首次全量实验使用的原始拥有记录和已经发布的 SQLite，在新目录生成展示快照。名称导出读取 HDFS，后续展示快照更新在提交机本地执行。无需重新划分数据、训练模型或评价。请预留容纳一份完整 SQLite 副本和名称索引的空间。
 
 ## 1. 从历史拥有记录导出名称索引
 
@@ -9,7 +9,8 @@
 ```bash
 set -euo pipefail
 SOURCE=/实际的首次全量实验报告目录/release.sqlite
-ITEMS=hdfs://localhost:9000/steam/raw/australian_users_items.json.gz
+ITEMS=hdfs://localhost:9000/steam/raw/items
+OWNED=hdfs://localhost:9000/steam/processed/release-01/owned
 test -f "$SOURCE"
 mkdir -p artifacts/display
 WORK=$(mktemp -d "$PWD/artifacts/display/release-XXXXXXXX")
@@ -17,12 +18,39 @@ INDEX="hdfs://localhost:9000/steam/display/$(basename "$WORK")/item_names"
 export SPARK_MASTER_URL=${SPARK_MASTER_URL:-spark://localhost:7077}
 
 scripts/spark-submit.sh --config configs/experiment-full.toml item-names \
-  --items "$ITEMS" --output "$INDEX"
+  --items "$ITEMS" --owned "$OWNED" --output "$INDEX"
 hdfs dfs -cat "$INDEX/part-*.json" > "$WORK/names.jsonl"
-hdfs dfs -checksum "$ITEMS" > "$WORK/raw-checksum.txt"
+hdfs dfs -ls -R "$ITEMS" > "$WORK/raw-files.txt"
+hdfs dfs -ls -R "$OWNED" > "$WORK/owned-files.txt"
 ```
 
-对于新版 preprocess 已生成的 `item_names/`，可直接合并其中的 JSON 分片。每条输入记录含用户 ID 和嵌套的 items 数组。对同一 item_id、同一拼写，每个用户最多投一票，票数相同按规范化名称的字典序选取。索引保存所有非空别名及各自的用户数。用户、游戏去重和正向时长判定与历史清洗流程一致。
+若同一版本的预处理目录已有完整的 `item_names/`，可直接合并其 JSON 分片。新导出默认拒绝写入已有索引目录。重试时使用新的 `WORK` 和 `INDEX`，可以保留失败作业的现场。
+
+**输入与验数。** `--owned` 应指向与原始 items 同一批次、每个用户与游戏组合只有一行的完整 owned 表，包含零时长记录。名称投票只读取原始 items。对同一 AppID 和同一规范化拼写，每个不同用户计一票；解码 HTML 实体、合并空白后排除空名称。输出保留全部别名，按票数降序、名称升序排序。每款游戏的 owners 和 positive 取自 owned，分别为行数和时长大于零的行数。没有名称票的游戏也会输出。对首次全量发布，可在生成 SQLite 前运行下列核对，三个预期数字来自该次发布的统计。
+
+```bash
+python - "$WORK/names.jsonl" <<'PYTHON'
+import json
+import sys
+
+games = owners = positive = 0
+with open(sys.argv[1], encoding="utf-8") as rows:
+    for line in rows:
+        row = json.loads(line)
+        games += 1
+        owners += row["owners"]
+        positive += row["positive"]
+print(f"games={games} owners={owners} positive={positive}")
+if (games, owners, positive) != (10978, 5094082, 3246352):
+    sys.exit("请核对原始数据、owned 与首次全量发布的版本")
+PYTHON
+```
+
+**执行计划与磁盘开销。** 旧版本在本地物理计划中有两次原始文本扫描。名称分支的 `Generate explode(record.items)` 保留了父记录，过滤和投影各执行一次名称 `BatchEvalPython`。含有大量游戏的用户可能让 Python UDF 等待队列为每个子项暂存整份游戏数组，与 ECS 日志中的 `DiskRowQueue.add` 溢写位置吻合。新版本通过 RDD `mapPartitions` 在同一个 Python worker 内逐行解析 JSON 或历史 Python 字典，展开并规范化名称。使用 `--owned` 时，Python 仅输出 `user_id, game_id, name`，Spark 从 Parquet 仅读取 `game_id, playtime_minutes`。旧命令仍可省略 `--owned`，此时名称和拥有统计共享缓存的扁平行，并额外按用户和游戏去重时长。缓存可能占用本地磁盘，已有 owned 时优先复用。
+
+解析工作随输入字节和嵌套条目数增长，单条用户记录仍需能放入 worker 内存。精确投票仍有 Shuffle：Spark 先按游戏、名称、用户去重，再合并局部计数。游戏维度的最终排序只收集该游戏的不同拼写，热点游戏拥有者多时仍会产生较多去重数据，异常多的别名会增大单键内存。ECS 配置使用 64 个初始 SQL Shuffle 分区；输入读取并行度还受文件切分影响，单个 gzip 文件无法切分。验收时可在 Spark UI 对照输入阶段各 task 的记录数、耗时，以及聚合阶段的 Shuffle Read/Write、Disk Spill 和失败次数。
+
+本地压力回归使用 6 个合成输入分片、1,024 名用户和 1,051,027 条去重拥有记录，覆盖具有 3,475 款不同游戏的长历史、跨文件重复投票、热门游戏别名平票和空白名称。可用 `python -m pytest -q tests/test_spark_pipeline.py -k item_name` 复跑名称相关测试。在 Spark 4.0.5 的 `local[2]` 下，使用 `experiment-full.toml` 和 `--owned` 的提交脚本导出 3,475 个游戏，事件日志记录 10 次成功 task 尝试、0 次失败、Task Metrics 中 Disk Bytes Spilled 合计 0。该计数只涵盖 Spark 上报的任务溢写。全量作业的实际耗时与磁盘用量需在 ECS 上记录。
 
 ## 2. 独立生成仅使用历史资料的展示快照
 

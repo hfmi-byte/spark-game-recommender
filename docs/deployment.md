@@ -1,5 +1,7 @@
 # Hadoop 与 Spark 部署
 
+首次全量实验所在 ECS 已有原始 items 和 release-01 的 owned。单独更新展示名称时可直接使用这两份输入，命令与验数见 [ECS 展示元数据补全](display-metadata.md)。
+
 ## 集群准备
 
 1. 选定 Master 上的 HDFS NameNode 与 Spark Master。配置 Hadoop 的 `fs.defaultFS`，配置 DataNode 与 Spark Workers 的节点名和网络互通，并使用私网或课程内网。为所有节点准备一致的 Java 17/21 和 Python 小版本。

@@ -199,6 +199,7 @@ def main() -> None:
     names = subparsers.add_parser("item-names")
     names.add_argument("--items", required=True)
     names.add_argument("--output", required=True)
+    names.add_argument("--owned", help="cleaned owned Parquet from the same items release")
     run = subparsers.add_parser("experiment")
     prepare = subparsers.add_parser("prepare-study")
     for command in (prepare, run):
@@ -223,7 +224,7 @@ def main() -> None:
         if args.command == "preprocess":
             preprocess(spark, args.items, args.games, args.output)
         elif args.command == "item-names":
-            export_names(spark, args.items, args.output)
+            export_names(spark, args.items, args.output, args.owned)
         elif args.command == "prepare-study":
             study.prepare(spark, args, config)
         elif args.command == "study":
