@@ -84,3 +84,11 @@ docs/                            架构、数据契约、评价、部署与答�
 ```
 
 [系统架构](docs/architecture.md) · [数据结构](docs/data-schema.md) · [算法设计](docs/recommenders.md) · [评价方案](docs/evaluation-plan.md) · [开发路线](docs/development-roadmap.md) · [课程报告与演示](docs/course-report.md)
+
+## 参数调优与界面验收
+
+第二阶段的 `study` 命令读取已有 split、近邻和候选，独立运行验证集实验、消融与重排。ECS 命令、候选清单、复用条件和最终测试步骤见[第二阶段实验指南](docs/stage-two.md)。五页改版前后截图及 Playwright 操作见[界面验收](docs/ui-review.md)。
+
+## 更新展示名称及商店元数据
+
+使用已发布的 SQLite 与原始拥有记录，可独立修复缺失游戏名称、按需离线补入商店资料并导出前后覆盖率。HDFS 名称索引、ECS 更新命令及快照切换步骤见[展示元数据补全指南](docs/display-metadata.md)。

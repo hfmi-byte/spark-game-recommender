@@ -4,15 +4,17 @@ import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 
+from game_recommender.display import activity_ranges, display_text
 from game_recommender.ranking.mmr import mmr
 
 Algorithm = Literal["popularity", "itemcf", "als_binary", "als_weighted", "content", "hybrid"]
-GAME_COLUMNS = "g.title, g.genres, g.tags"
+GAME_COLUMNS = "g.title, g.genres, g.tags, g.title_source, g.genre_source, g.store_date"
 
 
 def item(row: sqlite3.Row) -> dict:
@@ -21,6 +23,16 @@ def item(row: sqlite3.Row) -> dict:
     for column in ("genres", "tags"):
         data[column] = json.loads(data[column]) if data.get(column) else []
     return data
+
+
+def visible(row: dict) -> dict:
+    """Decode display strings after ranking so MMR still sees the historical tag vocabulary."""
+    return {
+        **row,
+        "title": display_text(row["title"]) if row.get("title") else None,
+        "tags": [display_text(tag) for tag in row.get("tags", [])],
+        "genres": [display_text(genre) for genre in row.get("genres", [])],
+    }
 
 
 def create_app(release: Path | None = None) -> FastAPI:
@@ -33,7 +45,22 @@ def create_app(release: Path | None = None) -> FastAPI:
             raise HTTPException(503, "尚未发布离线数据，请先运行 Spark 实验")
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
+            enhanced = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='display_games'"
+            ).fetchone()
+            if enhanced:
+                projection = """SELECT id,title,genres,tags,title_source,genre_source,
+                    json_extract(store_record,'$.fetched_at') AS store_date FROM display_games"""
+            else:
+                projection = """SELECT *, CASE WHEN length(trim(title))>0 THEN 'steam_games' END
+                    AS title_source, 'steam_games' AS genre_source, NULL AS store_date FROM games"""
+            db.execute("CREATE TEMP VIEW catalog AS " + projection)
             yield db
+
+    @lru_cache(maxsize=1)
+    def legacy_ranges(snapshot_version):
+        with database() as db:
+            return activity_ranges(db)
 
     def section(db, name):
         return json.loads(
@@ -44,7 +71,8 @@ def create_app(release: Path | None = None) -> FastAPI:
         return [
             item(row)
             for row in db.execute(
-                f"""SELECT p.id, p.score, {GAME_COLUMNS} FROM popular p LEFT JOIN games g USING(id)
+                f"""SELECT p.id, p.score, {GAME_COLUMNS} FROM popular p
+            LEFT JOIN catalog g USING(id)
             ORDER BY p.score DESC, p.id LIMIT ?""",
                 (n,),
             )
@@ -61,9 +89,9 @@ def create_app(release: Path | None = None) -> FastAPI:
     def search(q: str = Query("", max_length=100), limit: int = Query(20, ge=1, le=100)):
         with database() as db:
             return [
-                item(row)
+                visible(item(row))
                 for row in db.execute(
-                    """SELECT id, title, genres, tags FROM games
+                    """SELECT * FROM catalog
                 WHERE id = ? OR instr(lower(coalesce(title, '')), lower(?)) > 0
                 OR ? = '' ORDER BY id LIMIT ?""",
                     (q, q, q, limit),
@@ -73,12 +101,20 @@ def create_app(release: Path | None = None) -> FastAPI:
     @app.get("/api/games/{game_id}")
     def game(game_id: str):
         with database() as db:
-            row = db.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
+            popularity = db.execute("SELECT score FROM popular WHERE id = ?", (game_id,)).fetchone()
+            players = popularity[0] if popularity else 0
+            row = db.execute("SELECT * FROM catalog WHERE id = ?", (game_id,)).fetchone()
             if row is None:
-                if not db.execute("SELECT 1 FROM popular WHERE id = ?", (game_id,)).fetchone():
+                if popularity is None:
                     raise HTTPException(404, "游戏不存在")
-                return {"id": game_id, "title": None, "genres": [], "tags": []}
-            return item(row)
+                return {
+                    "id": game_id,
+                    "title": None,
+                    "genres": [],
+                    "tags": [],
+                    "train_players": players,
+                }
+            return {**visible(item(row)), "train_players": players}
 
     @app.get("/api/games/{game_id}/similar")
     def similar(
@@ -88,10 +124,10 @@ def create_app(release: Path | None = None) -> FastAPI:
     ):
         with database() as db:
             return [
-                item(row)
+                visible(item(row))
                 for row in db.execute(
                     f"""SELECT r.id, r.score, r.rank, {GAME_COLUMNS}
-                FROM neighbors r LEFT JOIN games g USING(id)
+                FROM neighbors r LEFT JOIN catalog g USING(id)
                 WHERE r.method = ? AND r.seed = ? ORDER BY r.rank LIMIT ?""",
                     (method, game_id, n),
                 )
@@ -110,7 +146,22 @@ def create_app(release: Path | None = None) -> FastAPI:
             row = db.execute("SELECT payload FROM users WHERE id = ?", (user_id,)).fetchone()
             if row is None:
                 raise HTTPException(404, "用户不存在")
-            return json.loads(row[0])
+            profile = json.loads(row[0])
+            for pref in profile.get("genres") or []:
+                pref["genre"] = display_text(pref["genre"])
+            history = profile.get("history") or []
+            if history:
+                slots = ",".join("?" for _ in history)
+                names = dict(
+                    db.execute(
+                        f"SELECT id,title FROM catalog WHERE id IN ({slots})",
+                        [game["id"] for game in history],
+                    )
+                )
+                for game in history:
+                    title = names.get(game["id"]) or game.get("title")
+                    game["title"] = display_text(title) if title else None
+            return profile
 
     @app.get("/api/recommendations")
     def recommend(
@@ -128,7 +179,7 @@ def create_app(release: Path | None = None) -> FastAPI:
                     item(row)
                     for row in db.execute(
                         f"""SELECT r.id, r.score, r.rank, {GAME_COLUMNS} FROM recs r
-                    LEFT JOIN games g USING(id)
+                    LEFT JOIN catalog g USING(id)
                     WHERE r.method = ? AND r.user = ? ORDER BY r.rank""",
                         (method, user_id),
                     )
@@ -152,18 +203,38 @@ def create_app(release: Path | None = None) -> FastAPI:
             return {
                 "algorithm": chosen,
                 "fallback": fallback,
-                "items": [{**row, "rank": rank} for rank, row in enumerate(rows[:n], 1)],
+                "items": [{**visible(row), "rank": rank} for rank, row in enumerate(rows[:n], 1)],
             }
 
     @app.get("/api/popular")
     def popular_games(n: int = Query(10, ge=1, le=100)):
         with database() as db:
-            return popular(db, n)
+            return [visible(row) for row in popular(db, n)]
 
     @app.get("/api/statistics")
     def statistics():
         with database() as db:
-            return {"mode": section(db, "manifest")["mode"], **section(db, "statistics")}
+            stats = section(db, "statistics")
+            for group, keys in (
+                ("genres", ("genre",)),
+                ("tags", ("tag",)),
+                ("genre_pairs", ("left", "right")),
+            ):
+                for row in stats.get(group, []):
+                    for key in keys:
+                        row[key] = display_text(row[key])
+            extra = db.execute("SELECT payload FROM sections WHERE id='display'").fetchone()
+            if extra:
+                layer = json.loads(extra[0])
+                stats.update(
+                    genres=layer["genres"],
+                    games_per_user_ranges=layer["games_per_user_ranges"],
+                    display_coverage=layer["coverage"],
+                )
+            elif "games_per_user" in stats:
+                stat = path.stat()
+                stats["games_per_user_ranges"] = legacy_ranges((stat.st_ino, stat.st_mtime_ns))
+            return {"mode": section(db, "manifest")["mode"], **stats}
 
     @app.get("/api/experiments")
     def experiments():

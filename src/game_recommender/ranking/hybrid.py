@@ -23,16 +23,20 @@ def fuse(frames: list[DataFrame], k: int, offset: int, weights: dict) -> DataFra
         if weights
         else None
     )
-    weight = (
-        F.coalesce(F.element_at(weight_map, F.col("source")), F.lit(1.0)) if weights else F.lit(1.0)
-    )
-    scores = combined.groupBy("user_id", "game_id").agg(
-        F.sum(weight / (F.lit(offset) + F.col("rank"))).alias("score"),
+    weight = F.element_at(weight_map, F.col("source")) if weights else F.lit(1.0)
+    scores = (
+        combined.where(weight > 0)
+        .groupBy("user_id", "game_id")
+        .agg(
+            F.sum(weight / (F.lit(offset) + F.col("rank"))).alias("score"),
+        )
     )
     return top_k(scores, "user_id", "game_id", k).withColumn("source", F.lit("hybrid"))
 
 
-def rerank(fused: DataFrame, games: DataFrame, k: int, relevance: float) -> DataFrame:
+def rerank(
+    fused: DataFrame, games: DataFrame, k: int, relevance: float, missing_similarity: float = 0.0
+) -> DataFrame:
     """Apply MMR to an already bounded candidate list for each user."""
     annotated = fused.join(
         games.select("game_id", F.col("tags").alias("features")), "game_id", "left"
@@ -41,7 +45,9 @@ def rerank(fused: DataFrame, games: DataFrame, k: int, relevance: float) -> Data
         F.collect_list(F.struct("game_id", "score", "features")).alias("pool"),
     )
     select = F.udf(
-        lambda rows: [(row["game_id"], row["score"]) for row in mmr(rows, k, relevance)],
+        lambda rows: [
+            (row["game_id"], row["score"]) for row in mmr(rows, k, relevance, missing_similarity)
+        ],
         "array<struct<game_id:string,score:double>>",
     )
     return grouped.select("user_id", F.posexplode(select("pool")).alias("position", "hit")).select(

@@ -50,27 +50,52 @@ def evaluate(
     result["coverage"] = (
         recs.select("game_id").distinct().count() / denominator if denominator else None
     )
-    tagged = recs.join(games.select("game_id", "tags"), "game_id").where(F.size("tags") > 0)
-    pairs = (
-        tagged.alias("a")
-        .join(tagged.alias("b"), "user_id")
-        .where(
-            F.col("a.rank") < F.col("b.rank"),
+    annotated = recs.join(
+        games.select("game_id", "tags", F.lit(True).alias("metadata")), "game_id", "left"
+    )
+    tagged = F.coalesce(F.size("tags") > 0, F.lit(False))
+    per_list = (
+        annotated.groupBy("user_id")
+        .agg(
+            F.count("*").alias("n"),
+            F.count_if(tagged).alias("t"),
+            F.count("metadata").alias("m"),
         )
+        .withColumn("all_pairs", F.col("n") * (F.col("n") - 1) / 2)
+    )
+    observed_tags = annotated.where(tagged)
+    pairs = (
+        observed_tags.alias("a")
+        .join(observed_tags.alias("b"), "user_id")
+        .where(F.col("a.rank") < F.col("b.rank"))
     )
     distance = 1 - F.size(F.array_intersect("a.tags", "b.tags")) / F.size(
-        F.array_union("a.tags", "b.tags"),
+        F.array_union("a.tags", "b.tags")
     )
-    result.update(
-        pairs.groupBy("user_id")
-        .agg(
+    lists = per_list.join(
+        pairs.groupBy("user_id").agg(
             F.avg(distance).alias("user_ild"),
             F.count("*").alias("pairs"),
-        )
-        .agg(
+        ),
+        "user_id",
+        "left",
+    ).fillna(0, ["pairs"])
+    result.update(
+        lists.agg(
             F.avg("user_ild").alias("ild"),
-            F.count("*").alias("ild_users"),
+            F.count("user_ild").alias("ild_users"),
             F.coalesce(F.sum("pairs"), F.lit(0)).alias("ild_pairs"),
+            F.try_divide(F.sum("m"), F.sum("n")).alias("metadata_rate"),
+            F.try_divide(F.sum("t"), F.sum("n")).alias("tag_rate"),
+            F.try_divide(F.sum("pairs"), F.sum("all_pairs")).alias("valid_pair_rate"),
+            F.avg(F.when(F.col("t") == F.col("n"), F.col("user_ild"))).alias("ild_complete_lists"),
+            F.avg(F.when(F.col("t") < F.col("n"), F.col("user_ild"))).alias("ild_partial_lists"),
+            F.avg(
+                F.when(
+                    F.col("all_pairs") > 0,
+                    F.coalesce("user_ild", F.lit(0)) * F.col("pairs") / F.col("all_pairs"),
+                )
+            ).alias("ild_lower_bound"),
         )
         .first()
         .asDict()

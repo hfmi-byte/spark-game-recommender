@@ -1,6 +1,6 @@
 """Spark aggregations for behavior profiles and catalog analytics."""
 
-from pyspark.sql import DataFrame
+from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
 
@@ -22,7 +22,22 @@ def profiles(owned: DataFrame, games: DataFrame) -> DataFrame:
         .groupBy("user_id", "genre")
         .agg(F.sum("playtime_minutes").alias("minutes"))
     )
-    return totals.join(
+    order = Window.partitionBy("user_id").orderBy(F.desc("playtime_minutes"), "game_id")
+    history = (
+        owned.where("playtime_minutes > 0")
+        .withColumn("rank", F.row_number().over(order))
+        .where("rank <= 20")
+        .join(games.select("game_id", "title"), "game_id", "left")
+        .groupBy("user_id")
+        .agg(
+            F.sort_array(
+                F.collect_list(
+                    F.struct("rank", F.col("game_id").alias("id"), "title", "playtime_minutes")
+                )
+            ).alias("history")
+        )
+    )
+    return totals.join(history, "user_id", "left").join(
         preferences.groupBy("user_id").agg(
             F.sort_array(F.collect_list(F.struct("minutes", "genre")), asc=False).alias("genres"),
         ),
