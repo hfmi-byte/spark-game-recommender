@@ -52,7 +52,7 @@ const analyses = {
   tags: '标签分布',
   genre_pairs: '类型共现',
   players_per_game: '长尾分布（玩家数的 log₂ 分组）',
-  games_per_user: '每用户游玩游戏数量',
+  games_per_user_ranges: '每用户游玩游戏数量',
   minutes_per_user: '每用户累计时长',
 }
 const analysisRows = computed(() => stats.value[analysis.value] || [])
@@ -302,6 +302,7 @@ async function showGame(id) {
               <h3>偏好类型 · 分钟</h3>
               <Chart
                 v-if="profile.genres?.length"
+                horizontal
                 :labels="profile.genres.map((row) => row.genre)"
                 :values="profile.genres.map((row) => row.minutes)"
                 label="偏好类型游玩时长（分钟）"
@@ -330,6 +331,23 @@ async function showGame(id) {
             <GameCover :game="selected" :mode="status" />
             <div>
               <h3>{{ selected.title || selected.id }}</h3>
+              <p v-if="status === 'steam'" class="context">
+                名称来源
+                {{
+                  {
+                    steam_games: '历史游戏目录',
+                    'items.item_name': '历史拥有记录',
+                    steam_store_appdetails: 'Steam 商店',
+                  }[selected.title_source] || '未收录'
+                }}
+                · 封面来自当前 Steam 素材
+                <span v-if="selected.genre_source === 'steam_store_appdetails'">
+                  · 类型来自商店补全</span
+                >
+                <span v-if="selected.store_date">
+                  · 商店采集 {{ selected.store_date.slice(0, 10) }}</span
+                >
+              </p>
               <p>{{ selected.tags.join(' · ') || '暂无标签' }}</p>
               <small
                 >游戏 ID {{ selected.id }} · 训练玩家 {{ format(selected.train_players) }}</small
@@ -355,9 +373,12 @@ async function showGame(id) {
             >
             <Chart
               v-if="analysisRows.length"
+              :horizontal="['genres', 'tags', 'genre_pairs'].includes(analysis)"
               :labels="
                 analysisRows.map((row) =>
-                  String(row.genre ?? row.tag ?? row.bucket ?? row.left + ' × ' + row.right),
+                  String(
+                    row.genre ?? row.tag ?? row.label ?? row.bucket ?? row.left + ' × ' + row.right,
+                  ),
                 )
               "
               :values="analysisRows.map((row) => row.count)"

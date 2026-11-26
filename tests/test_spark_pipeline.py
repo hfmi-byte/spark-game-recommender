@@ -306,3 +306,30 @@ def test_normalized_history_changes_vote_mass(spark):
     assert normalized.orderBy("rank").first().game_id == "z"
     weighted = content_candidates(edges, train, users, 3, "playtime", True)
     assert weighted.orderBy("rank").first().game_id == "x"
+
+
+def test_item_name_votes_are_per_user_and_ties_are_stable(spark, tmp_path):
+    import json
+
+    from game_recommender.preprocessing.steam import export_names
+
+    data = tmp_path / "items.jsonl"
+
+    # Synthetic fixture with duplicate rows, aliases, ties and a titleless owned item.
+    def item(name, minutes=5):
+        return {"item_id": "72850", "item_name": name, "playtime_forever": minutes}
+
+    records = [
+        {"user_id": "u", "items": [item(" B "), item(" B "), item("A &amp; C", 0)]},
+        {
+            "user_id": "v",
+            "items": [item("A & C"), item("B"), {"item_id": "2", "playtime_forever": 0}],
+        },
+    ]
+    data.write_text("\n".join(json.dumps(r) for r in records))
+    export_names(spark, str(data), str(tmp_path / "names"))
+    rows = {r.game_id: r for r in spark.read.json(str(tmp_path / "names")).collect()}
+    assert [(a.name, a.users) for a in rows["72850"].aliases] == [("A & C", 2), ("B", 2)]
+    assert rows["72850"].owners == rows["72850"].positive == 2
+    assert rows["2"].positive == 0
+    assert rows["2"].aliases is None

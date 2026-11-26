@@ -4,7 +4,9 @@ const props = defineProps({ game: Object, mode: String })
 const failed = ref(false)
 const loaded = ref(false)
 const url = computed(() =>
-  props.mode === 'steam' && props.game.title && /^\d+$/.test(props.game.id)
+  props.mode === 'steam' &&
+  /^[1-9][0-9]{0,9}$/.test(props.game.id) &&
+  Number(props.game.id) <= 4294967295
     ? 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' +
       props.game.id +
       '/header.jpg'
@@ -22,6 +24,7 @@ watch(url, () => {
       v-if="url && !failed"
       :src="url"
       alt=""
+      :title="'当前 Steam CDN 封面 · AppID ' + game.id"
       loading="lazy"
       referrerpolicy="no-referrer"
       :class="{ loaded }"
