@@ -28,21 +28,31 @@ const pct = (n) => (n == null ? '—' : (100 * n).toFixed(1) + '%')
       <GameList :games="hot" :mode="mode" measure="players" @select="$emit('select', $event)" />
     </section>
     <aside>
-      <h3>游戏类型分布</h3>
+      <h3>游戏类型 · 前 10</h3>
       <Chart
         v-if="stats.genres?.length"
-        :labels="stats.genres.map((r) => r.genre)"
-        :values="stats.genres.map((r) => r.count)"
+        horizontal
+        :labels="stats.genres.slice(0, 10).map((r) => r.genre)"
+        :values="stats.genres.slice(0, 10).map((r) => r.count)"
         label="游戏数量"
       />
       <h3>游玩数量分布</h3>
       <Chart
-        v-if="stats.games_per_user?.length"
-        :labels="stats.games_per_user.map((r) => r.bucket + '–' + (r.bucket + 9))"
-        :values="stats.games_per_user.map((r) => r.count)"
+        v-if="stats.games_per_user_ranges?.length"
+        :labels="stats.games_per_user_ranges.map((r) => r.label)"
+        :values="stats.games_per_user_ranges.map((r) => r.count)"
         label="用户数"
       />
-      <h3>数据质量</h3>
+      <details v-if="stats.games_per_user_ranges?.length">
+        <summary>查看各区间用户数</summary>
+        <dl class="quality">
+          <template v-for="row in stats.games_per_user_ranges" :key="row.label">
+            <dt>{{ row.label }} 款</dt>
+            <dd>{{ number(row.count) }} 人</dd>
+          </template>
+        </dl>
+      </details>
+      <h3>原始数据质量</h3>
       <dl class="quality">
         <template
           v-for="[label, key] in [
@@ -60,6 +70,30 @@ const pct = (n) => (n == null ? '—' : (100 * n).toFixed(1) + '%')
           </dd>
         </template>
       </dl>
+      <template v-if="stats.display_coverage">
+        <h3>展示层补全</h3>
+        <p class="context">
+          按
+          {{ number(stats.display_coverage.after.positive_interactions.denominator) }}
+          条正向交互加权
+        </p>
+        <dl class="quality">
+          <template
+            v-for="[label, key] in [
+              ['游戏名称', 'name_rate'],
+              ['元数据', 'metadata_rate'],
+              ['标签', 'tags_rate'],
+            ]"
+            :key="key"
+          >
+            <dt>{{ label }}</dt>
+            <dd>
+              {{ pct(stats.display_coverage.before.positive_interactions[key]) }} →
+              {{ pct(stats.display_coverage.after.positive_interactions[key]) }}
+            </dd>
+          </template>
+        </dl>
+      </template>
     </aside>
   </div>
 </template>

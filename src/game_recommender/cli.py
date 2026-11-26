@@ -16,7 +16,7 @@ from game_recommender.analytics.behavior import distributions, profiles
 from game_recommender.config import load_settings
 from game_recommender.evaluation.metrics import evaluate
 from game_recommender.evaluation.split import split_interactions
-from game_recommender.preprocessing.steam import preprocess
+from game_recommender.preprocessing.steam import export_names, preprocess
 from game_recommender.ranking.hybrid import fuse, rerank
 from game_recommender.recommenders.spark import (
     content_neighbors,
@@ -196,6 +196,10 @@ def main() -> None:
     etl = subparsers.add_parser("preprocess")
     for flag in ("items", "games", "output"):
         etl.add_argument(f"--{flag}", required=True)
+    names = subparsers.add_parser("item-names")
+    names.add_argument("--items", required=True)
+    names.add_argument("--output", required=True)
+    names.add_argument("--owned", help="cleaned owned Parquet from the same items release")
     run = subparsers.add_parser("experiment")
     prepare = subparsers.add_parser("prepare-study")
     for command in (prepare, run):
@@ -219,6 +223,8 @@ def main() -> None:
     try:
         if args.command == "preprocess":
             preprocess(spark, args.items, args.games, args.output)
+        elif args.command == "item-names":
+            export_names(spark, args.items, args.output, args.owned)
         elif args.command == "prepare-study":
             study.prepare(spark, args, config)
         elif args.command == "study":

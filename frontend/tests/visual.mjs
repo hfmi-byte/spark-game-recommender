@@ -64,21 +64,27 @@ try {
     await page.getByLabel('数据划分').selectOption('test')
     assert.equal(await page.locator('tbody tr').count(), 9)
   }
-  // Exercise a metadata-backed cover with a deliberately undecodable image.
+  // Exercise a titleless numeric AppID cover with a deliberately undecodable image.
   // This separate page never sends a request to a Steam image server.
   const fallback = await browser.newPage()
   await fallback.route('**/api/health?*', (route) =>
     route.fulfill({ json: { status: 'ready', mode: 'steam' } }),
   )
-  let images = 0
+  await fallback.route('**/api/popular?*', async (route) => {
+    const response = await route.fetch()
+    const rows = await response.json()
+    rows[0] = { ...rows[0], id: '72850', title: null }
+    await route.fulfill({ json: rows })
+  })
+  const images = new Set()
   await fallback.route('**/*.jpg', (route) => {
-    images++
+    images.add(route.request().url())
     return route.fulfill({ status: 200, contentType: 'image/jpeg', body: 'unavailable' })
   })
   await fallback.goto(url)
   await fallback.locator('.catalog li').nth(1).waitFor()
   await fallback.waitForFunction(() => !document.querySelector('.catalog img'))
-  assert(images > 0)
+  assert([...images].some((url) => url.endsWith('/apps/72850/header.jpg')))
   const cover = await fallback.locator('.cover').first().boundingBox()
   assert(cover.width > 0 && cover.height > 0)
   await fallback.route('**/api/health?*', (route) =>

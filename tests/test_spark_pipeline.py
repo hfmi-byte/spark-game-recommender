@@ -306,3 +306,107 @@ def test_normalized_history_changes_vote_mass(spark):
     assert normalized.orderBy("rank").first().game_id == "z"
     weighted = content_candidates(edges, train, users, 3, "playtime", True)
     assert weighted.orderBy("rank").first().game_id == "x"
+
+
+def test_item_name_votes_are_per_user_and_ties_are_stable(spark, tmp_path):
+    import json
+
+    from game_recommender.preprocessing.steam import export_names
+
+    data = tmp_path / "items.jsonl"
+
+    # Synthetic fixture with duplicate rows, aliases, ties and a titleless owned item.
+    def item(name, minutes=5):
+        return {"item_id": "72850", "item_name": name, "playtime_forever": minutes}
+
+    records = [
+        {"user_id": "u", "items": [item(" B "), item(" B "), item("A &amp; C", 0)]},
+        {
+            "user_id": "v",
+            "items": [item("A & C"), item("B"), {"item_id": "2", "playtime_forever": 0}],
+        },
+    ]
+    data.write_text("\n".join(json.dumps(r) for r in records))
+    export_names(spark, str(data), str(tmp_path / "names"))
+    rows = {r.game_id: r for r in spark.read.json(str(tmp_path / "names")).collect()}
+    assert [(a.name, a.users) for a in rows["72850"].aliases] == [("A & C", 2), ("B", 2)]
+    assert rows["72850"].owners == rows["72850"].positive == 2
+    assert rows["2"].positive == 0
+    assert rows["2"].aliases is None
+
+
+def test_item_names_deep_histories_with_clean_owned(spark, tmp_path):
+    """Exercise a million synthetic ownerships, hot IDs, and a duplicated user across files."""
+    import json
+
+    from game_recommender.preprocessing.steam import export_names, item_names, read_item_rows
+
+    users, typical, longest = 1024, 1024, 3475
+    raw = tmp_path / "items"
+    raw.mkdir()
+
+    def history(size, spelling, *, legacy=False):
+        items = [
+            {"item_id": idx, "item_name": f"Game {idx}", "playtime_forever": 10}
+            for idx in range(size)
+        ]
+        items[0]["item_name"] = spelling
+        items[1]["item_name"] = "  "
+        items.append(items[0])  # Duplicate vote within the user.
+        return repr(items) if legacy else json.dumps(items, separators=(",", ":"))
+
+    common = [history(typical, "Alias"), history(typical, " Name &amp; One ")]
+    heavy = history(longest, "Alias", legacy=True)
+    padding = "x" * 16_384
+    for part in range(6):
+        with (raw / f"part-{part}.jsonl").open("w", encoding="utf-8") as shard:
+            ids = list(range(part, users, 6))
+            if part == 5:
+                ids.append(1)  # Duplicate vote across input files.
+            for user in ids:
+                nested = heavy if user == 0 else common[user % 2]
+                shard.write(f'{{"user_id":"{user}","unused":"{padding}","items":{nested}}}\n')
+
+    # Deliberately give game 0 zero cleaned minutes despite its raw time of 10:
+    # the existing Parquet must supply both denominators.
+    owned_path = str(tmp_path / "owned")
+    spark.range(users).selectExpr(
+        "cast(id as string) as user_id",
+        f"explode(sequence(0, if(id = 0, {longest - 1}, {typical - 1}))) as idx",
+    ).selectExpr(
+        "user_id",
+        "cast(idx as string) as game_id",
+        "cast(if(idx = 0, 0, 10) as bigint) as playtime_minutes",
+    ).write.parquet(owned_path)
+
+    names = read_item_rows(spark, str(raw), names_only=True)
+    assert names.columns == ["user_id", "game_id", "name"]
+    plan = (
+        item_names(names, spark.read.parquet(owned_path))
+        ._jdf.queryExecution()
+        .executedPlan()
+        .toString()
+    )
+    for node in ("BatchEvalPython", "ArrowEvalPython", "Generate explode"):
+        assert node not in plan
+    assert plan.count("Scan ExistingRDD") == 1
+    assert "ReadSchema: struct<game_id:string,playtime_minutes:bigint>" in plan
+
+    out = str(tmp_path / "index")
+    export_names(spark, str(raw), out, owned_path)
+    result = spark.read.json(out)
+    total = typical * (users - 1) + longest
+    assert tuple(result.selectExpr("count(*)", "sum(owners)", "sum(positive)").first()) == (
+        longest,
+        total,
+        total - users,
+    )
+    examples = {
+        r.game_id: r for r in result.where(f"game_id IN ('0','1','{longest - 1}')").collect()
+    }
+    assert [(a.name, a.users) for a in examples["0"].aliases] == [
+        ("Alias", users // 2),
+        ("Name & One", users // 2),
+    ]
+    assert examples["1"].owners == users and examples["1"].aliases is None
+    assert examples[str(longest - 1)].aliases[0].users == 1
