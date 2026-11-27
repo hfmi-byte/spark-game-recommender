@@ -21,7 +21,7 @@ Steam 模式根据有效 AppID 请求当前 CDN 封面。历史标题、类型�
 | 游戏详情 | 封面、历史标题、训练玩家数优先，标签与两种相关游戏来源分开显示。 | [详情](screens/product/detail.png) |
 | 推荐策略对比 | 左侧始终为原始候选，右侧始终为重排。榜内显示升降及新入榜，另列移出游戏。Top-N 上限来自此玩家、此算法实际返回的深度。恢复最优配置回到双路 RRF、冻结 λ 和 K。 | [冻结对照](screens/product/strategy-frozen.png) · [调节 λ](screens/product/strategy.png) |
 | 算法实验 | ALS 按搜索步骤比较一个参数；Content 按词频上限、历史权重及归一化分组；RRF 单列权重；MMR 横轴为准确性、纵轴为 ILD，另图展示有效标签对比例和 ILD 下界。最终测试与验证选参分开。阶段对照按相同划分、K、算法家族与入选清单配对。全部二期记录可按划分查表。 | [ALS](screens/product/experiments.png) · [Content](screens/product/content.png) · [RRF](screens/product/rrf.png) · [MMR](screens/product/mmr.png) · [最终测试](screens/product/final.png) · [一期](screens/product/baseline.png) |
-| 分布式性能 | 尚无已发布的多节点测量，页面显示待接入状态。 | [性能](screens/product/performance.png) |
+| 分布式性能 | 已有性能报告时展示架构、均值、扩展性、波动和可筛选运行记录。旧快照显示待接入状态。 | [导入后的合成报告](screens/product/performance-campaign.png) · [旧快照](screens/product/performance.png) |
 
 **截图数据边界。** 专项图表取自已有的 10 组二值 ALS、10 组时长 ALS、12 组 Content、7 组 RRF 与 1 组 MMR 合成验证报告。散点图中的一个点就是该报告的一次观测。三组最终测试截图使用合成发布回归样本，其中只有已提供的指标会被绘制。真实 54 组验证、3 组测试的页面数值将在 ECS 验收。
 
@@ -39,22 +39,13 @@ UI_URL=http://127.0.0.1:4175 SCREENSHOTS=/tmp/youpu-demo node frontend/tests/vis
 UI_URL=http://127.0.0.1:4176 SCREENSHOTS=/tmp/youpu-frozen node frontend/tests/stage-two.mjs
 ```
 
-答辩可从总览的规模和长尾开始，选择玩家进入推荐与游戏详情，再到策略页调整 λ、观察同一份候选池中谁进榜、谁移出。最后进入实验页，通过验证集解释选择，再展示冻结后的测试结果。多节点实验独立呈现进度。
+答辩可从总览的规模和长尾开始，选择玩家进入推荐与游戏详情，再到策略页调整 λ、观察同一份候选池中谁进榜、谁移出。最后进入实验页，通过验证集解释选择，再展示冻结后的测试结果。最后可切到性能页，结合 A 至 D 的资源布局解释扩展性。
 
 ## 只读接口
 
 `GET /api/users` 保持原数组响应，支持 `q` 不区分大小写匹配玩家 ID，以及 `sample=true` 从全体玩家随机返回一个 ID。空库返回空数组。所有用户输入仍使用绑定参数。
 
-`GET /api/performance` 的 v1 响应由 `schema_version` 和 `runs` 组成。旧快照以及未发布性能实验的快照返回空数组。后续发布器可以在新快照的 `sections` 中增加 `cluster_performance` 段，当前 API 只读。每条测量记录的契约如下。
-
-| 字段 | 口径 |
-| --- | --- |
-| run_id、task、dataset | 测量 ID、任务与不可变输入版本 |
-| nodes、seconds | 实际参与计算的工作节点数和同一计时范围的墙钟秒数 |
-| rows_per_second | 同一计时范围处理的输入行数除以秒数 |
-| speedup、baseline_run_id | 可比基准耗时除以当前耗时及引用的基准 ID；缺少可比基准时为 null |
-
-接入时应保存输入规模、Spark 配置和计时范围以供复核。现有 ALS 等算法的单机计算秒数继续留在算法实验明细中。
+`GET /api/performance` 读取独立导入的多节点报告。接口字段、统计口径、真实记录导入及快照切换见[双节点性能报告指南](cluster-performance.md)。
 
 ## ECS 预览、切换与回滚
 
