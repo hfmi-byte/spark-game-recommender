@@ -62,6 +62,28 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def parquet_signature(spark, path: str) -> str:
+    """Fingerprint the sorted Parquet paths, sizes and modification times used by Study."""
+    location = spark._jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark._jsc.hadoopConfiguration())
+    files = fs.listFiles(location, True)
+    stamps = []
+    while files.hasNext():
+        file = files.next()
+        if file.getPath().getName().endswith(".parquet"):
+            stamps.append((file.getPath().toString(), file.getLen(), file.getModificationTime()))
+    if not stamps:
+        raise ValueError(f"no Parquet files in {path}")
+    return digest(sorted(stamps))
+
+
+def study_identity(spark, base: dict) -> str:
+    """Identify the original manifest together with its split, catalog and owned data."""
+    root, processed = (base[key].rstrip("/") for key in ("spark_output", "processed"))
+    paths = (root + "/split", processed + "/games", processed + "/owned")
+    return digest([base, *(parquet_signature(spark, path) for path in paths)])
+
+
 def prepare(spark, args, config):
     """Materialize only a shared split for an independent series of experiments."""
     root = args.spark_output.rstrip("/")
@@ -117,19 +139,7 @@ class Study:
         self.games = spark.read.parquet(self.processed + "/games")
         self.users = spark.read.parquet(self.processed + "/owned").select("user_id").distinct()
         self.catalog = self.train.select("game_id").distinct()
-        self.identity = digest(
-            [
-                self.base,
-                *[
-                    self.signature(path)
-                    for path in (
-                        self.root + "/split",
-                        self.processed + "/games",
-                        self.processed + "/owned",
-                    )
-                ],
-            ]
-        )
+        self.identity = study_identity(spark, self.base)
         self.rows = []
         self.overrides = dict(value.split("=", 1) for value in args.candidate)
         if set(self.overrides) - set(SINGLE):
@@ -152,18 +162,7 @@ class Study:
         return location.getFileSystem(self.spark._jsc.hadoopConfiguration()), location
 
     def signature(self, path):
-        fs, location = self.filesystem(path)
-        files = fs.listFiles(location, True)
-        stamps = []
-        while files.hasNext():
-            file = files.next()
-            if file.getPath().getName().endswith(".parquet"):
-                stamps.append(
-                    (file.getPath().toString(), file.getLen(), file.getModificationTime())
-                )
-        if not stamps:
-            raise ValueError(f"no Parquet files in {path}")
-        return digest(sorted(stamps))
+        return parquet_signature(self.spark, path)
 
     def reserve(self):
         fs, path = self.filesystem(self.out)

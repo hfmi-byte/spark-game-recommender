@@ -1,0 +1,40 @@
+# 第二阶段冻结选择。路径相对于 --study-dir。
+pool = 30
+k = 10
+validation_trials = 54
+rrf_offset = 60
+validation = "summary/validation.json"
+
+[candidates]
+als_binary = "binary/als_binary-maxIter-10.json"
+als_weighted = "duration/als_weighted-maxIter-5.json"
+content = "content-grid/content-1000-playtime-1.json"
+hybrid = "ablations/rrf-0.json"
+mmr = "mmr-0.6-1/mmr.json"
+
+[tests]
+als_binary = "final-binary/metrics.json"
+hybrid = "final-rrf/metrics.json"
+mmr = "frozen-test/metrics.json"
+
+[params.als_binary]
+rank = 32
+alpha = 10
+regParam = 0.01
+maxIter = 10
+
+[params.als_weighted]
+maxIter = 5
+
+[params.content]
+cap = 1000
+weight = "playtime"
+normalize = true
+
+[params.hybrid.weights]
+itemcf = 1
+als_binary = 1
+
+[params.mmr]
+lambda = 0.6
+missing_similarity = 1.0
