@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pyspark.sql import SparkSession
 
-from game_recommender import study
+from game_recommender import stage2_release, study
 from game_recommender.analytics.behavior import distributions, profiles
 from game_recommender.config import load_settings
 from game_recommender.evaluation.metrics import evaluate
@@ -208,6 +208,7 @@ def main() -> None:
         command.add_argument("--mode", choices=["synthetic", "steam"], required=True)
     run.add_argument("--skip-publish", action="store_true")
     study.arguments(subparsers.add_parser("study"))
+    stage2_release.arguments(subparsers.add_parser("publish-stage2"))
     args = parser.parse_args()
     with Path(args.config).open("rb") as handle:
         config = tomllib.load(handle)
@@ -225,6 +226,8 @@ def main() -> None:
             preprocess(spark, args.items, args.games, args.output)
         elif args.command == "item-names":
             export_names(spark, args.items, args.output, args.owned)
+        elif args.command == "publish-stage2":
+            stage2_release.publish_frozen(spark, args)
         elif args.command == "prepare-study":
             study.prepare(spark, args, config)
         elif args.command == "study":

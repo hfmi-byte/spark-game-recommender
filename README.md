@@ -92,3 +92,5 @@ docs/                            架构、数据契约、评价、部署与答�
 ## 更新展示名称及商店元数据
 
 使用已发布的 SQLite 与原始拥有记录，可独立修复缺失游戏名称、按需离线补入商店资料并导出前后覆盖率。HDFS 名称索引、ECS 更新命令及快照切换步骤见[展示元数据补全指南](docs/display-metadata.md)。
+
+使用 `publish-stage2` 从冻结清单和既有 HDFS Parquet 独立发布第二阶段推荐回放。发布输入、ECS 命令、验证集和测试集验数及回滚步骤见[第二阶段快照发布指南](docs/stage-two-release.md)。

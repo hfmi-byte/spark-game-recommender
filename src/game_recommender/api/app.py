@@ -13,7 +13,9 @@ from fastapi import FastAPI, HTTPException, Query
 from game_recommender.display import activity_ranges, display_text
 from game_recommender.ranking.mmr import mmr
 
-Algorithm = Literal["popularity", "itemcf", "als_binary", "als_weighted", "content", "hybrid"]
+Algorithm = Literal[
+    "popularity", "itemcf", "als_binary", "als_weighted", "content", "hybrid", "mmr"
+]
 GAME_COLUMNS = "g.title, g.genres, g.tags, g.title_source, g.genre_source, g.store_date"
 
 
@@ -166,7 +168,7 @@ def create_app(release: Path | None = None) -> FastAPI:
     @app.get("/api/recommendations")
     def recommend(
         user_id: str,
-        algorithm: Algorithm = "hybrid",
+        algorithm: Algorithm | None = None,
         n: int = Query(10, ge=1, le=100),
         diversify: bool = False,
         relevance: float = Query(0.6, ge=0, le=1),
@@ -186,22 +188,39 @@ def create_app(release: Path | None = None) -> FastAPI:
                 ]
 
             fallback = None
-            chosen = algorithm
+            entry = db.execute("SELECT payload FROM sections WHERE id='stage2'").fetchone()
+            release = json.loads(entry[0]) if entry else None
+            requested = algorithm or (release["default"] if release else "hybrid")
+            if requested == "mmr" and not release:
+                raise HTTPException(422, "此快照没有第二阶段冻结候选")
+            frozen = release["candidates"]["mmr"]["params"] if release else {}
+            reuse_frozen = (
+                requested == "mmr" and relevance == frozen["lambda"] and n <= release["k"]
+            )
+            adjust = diversify and not reuse_frozen
+            chosen = "hybrid" if adjust and requested == "mmr" else requested
             if not known:
                 rows, chosen, fallback = popular(db, n), "popularity", "unknown_user"
             else:
-                rows = ranked(algorithm)
-                if not rows and algorithm != "popularity":
+                rows = ranked(chosen)
+                if not rows and chosen != "popularity":
                     rows, chosen, fallback = ranked("popularity"), "popularity", "no_candidates"
-            if diversify:
+            if adjust:
                 pool = [{**row, "game_id": row["id"], "features": row["tags"]} for row in rows]
-                result = mmr(pool, n, relevance)
+                missing = frozen.get("missing_similarity", 0)
+                result = mmr(pool, n, relevance, missing_similarity=missing)
                 rows = [
                     {key: value for key, value in row.items() if key not in ("game_id", "features")}
                     for row in result
                 ]
             return {
                 "algorithm": chosen,
+                "context": "offline_holdout",
+                "ranking": "adjusted_mmr"
+                if adjust
+                else "frozen_mmr"
+                if chosen == "mmr"
+                else "stored",
                 "fallback": fallback,
                 "items": [{**visible(row), "rank": rank} for rank, row in enumerate(rows[:n], 1)],
             }
@@ -239,7 +258,14 @@ def create_app(release: Path | None = None) -> FastAPI:
     @app.get("/api/experiments")
     def experiments():
         with database() as db:
-            return {"manifest": section(db, "manifest"), "metrics": section(db, "metrics")}
+            result = {"manifest": section(db, "manifest"), "metrics": section(db, "metrics")}
+            if db.execute("SELECT 1 FROM sections WHERE id='stage2'").fetchone():
+                result["stage2"] = section(db, "stage2")
+                result["metrics"] = [
+                    *({**r, "stage": 1} for r in result["metrics"]),
+                    *section(db, "stage2_metrics"),
+                ]
+            return result
 
     return app
 

@@ -410,3 +410,221 @@ def test_item_names_deep_histories_with_clean_owned(spark, tmp_path):
     ]
     assert examples["1"].owners == users and examples["1"].aliases is None
     assert examples[str(longest - 1)].aliases[0].users == 1
+
+
+def test_frozen_publication_replays_signed_ranks_and_preserves_snapshot(spark, tmp_path):
+    """Synthetic offline artifacts only. No search, fitting, or candidate generation jobs."""
+    import hashlib
+    import json
+    import sqlite3
+    import tomllib
+    from argparse import Namespace
+    from contextlib import closing
+    from pathlib import Path
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from game_recommender.api.app import create_app
+    from game_recommender.display import update
+    from game_recommender.ranking.mmr import mmr
+    from game_recommender.release import publish
+    from game_recommender.stage2_release import publish_frozen
+    from game_recommender.study import parquet_signature, study_identity
+
+    def write(path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
+
+    root = tmp_path / "synthetic-study"
+    base_run, processed = tmp_path / "base", tmp_path / "processed"
+    config = tomllib.loads(Path("configs/experiment-full.toml").read_text())
+    manifest = {
+        "mode": "synthetic",
+        "application_id": "fixture",
+        "spark_output": str(base_run),
+        "processed": str(processed),
+        "config": config,
+    }
+    run = tmp_path / "run.json"
+    write(run, {**manifest, "publish_seconds": 1})
+    tags = [["first"], [], *([["other"]] * 10)]
+    games = spark.createDataFrame(
+        [(str(i), f"Game {i}", ["game"], tag) for i, tag in enumerate(tags)],
+        "game_id string,title string,genres array<string>,tags array<string>",
+    )
+    games.write.parquet(str(processed / "games"))
+    owned = spark.createDataFrame(
+        [("u", str(i), 5) for i in range(12)], "user_id string,game_id string,playtime_minutes long"
+    )
+    owned.write.parquet(str(processed / "owned"))
+    owned.selectExpr(
+        "*",
+        "CASE game_id WHEN '1' THEN 'test' WHEN '2' THEN 'validation' ELSE 'train' END as split",
+    ).write.parquet(str(base_run / "split"))
+    identity = study_identity(spark, json.loads(run.read_text()))
+    popularity = games.selectExpr("game_id", "1 as score")
+    neighbors = games.limit(0).selectExpr(
+        "game_id as seed_game", "game_id", "1 as rank", "1 as score"
+    )
+    original = tmp_path / "first.sqlite"
+    profile = spark.createDataFrame([("u", 12, 12)], "user_id string,owned int,played int")
+    base_recs = owned.where("game_id='0'").selectExpr(
+        "user_id", "game_id", "1 as rank", "1 as score"
+    )
+    publish(
+        original,
+        games,
+        profile,
+        popularity,
+        neighbors,
+        neighbors,
+        {"itemcf": base_recs, "popularity": base_recs},
+        {"quality": {"games": 12, "owned_count": 12, "positive_count": 12, "metadata_matches": 12}},
+        [{"split": "validation", "algorithm": "hybrid", "k": 10}],
+        manifest,
+    )
+    names = tmp_path / "names.jsonl"
+    names.write_text(
+        "\n".join(json.dumps({"game_id": str(i), "owners": 1, "positive": 1}) for i in range(12))
+    )
+    src, dst = tmp_path / "historical.sqlite", tmp_path / "release.sqlite"
+    update(original, src, names)
+    original_hash = hashlib.sha256(src.read_bytes()).hexdigest()
+
+    # A smaller study with the same frozen settings, for local integration testing.
+    recipe_file = tmp_path / "recipe.toml"
+    recipe_file.write_text(
+        Path("configs/stage2-release.toml")
+        .read_text()
+        .replace("validation_trials = 54", "validation_trials = 5")
+    )
+    recipe = tomllib.loads(recipe_file.read_text())
+    paths = {key: root / rel for key, rel in recipe["candidates"].items()}
+    pool = [
+        {"game_id": str(i), "score": float(12 - i), "features": tag} for i, tag in enumerate(tags)
+    ]
+    frozen = mmr(pool, 10, 0.6, 1)
+    validation = []
+    for method, path in paths.items():
+        params = dict(recipe["params"][method])
+        if method == "mmr":
+            params["input"] = str(paths["hybrid"])
+        rows = frozen if method == "mmr" else pool
+        path_on_spark = str(tmp_path / "parquet" / method / path.stem)
+        spark.createDataFrame(
+            [
+                ("u", r["game_id"], r["score"], i, "mmr_0.6" if method == "mmr" else method)
+                for i, r in enumerate(rows, 1)
+            ],
+            "user_id string,game_id string,score double,rank int,source string",
+        ).write.parquet(path_on_spark)
+        marker = spark._jvm.org.apache.hadoop.fs.Path(str(Path(path_on_spark).parent / "_STUDY"))
+        stream = marker.getFileSystem(spark._jsc.hadoopConfiguration()).create(marker, False)
+        try:
+            stream.writeUTF(identity)
+        finally:
+            stream.close()
+        write(
+            path,
+            {
+                "identity": identity,
+                "source": method,
+                "split": "validation",
+                "config": config,
+                "depth": 10 if method == "mmr" else 30,
+                "params": params,
+                "path": path_on_spark,
+                "signature": parquet_signature(spark, path_on_spark),
+                "candidate_overrides": {"als_binary": str(paths["als_binary"])}
+                if method == "hybrid"
+                else {},
+            },
+        )
+        metric = {
+            "algorithm": method,
+            "name": path.stem,
+            "params": json.dumps(params),
+            "identity": identity,
+            "k": 10,
+            "candidate_rows": len(rows),
+            "recall": float("2" in [r["game_id"] for r in rows[:10]]),
+            "report": str(path.parent),
+            "split": "validation",
+        }
+        validation.append(metric)
+        if method in recipe["tests"]:
+            write(
+                root / recipe["tests"][method],
+                [
+                    {
+                        **metric,
+                        "split": "test",
+                        "name": "evaluation",
+                        "recall": float("1" in [r["game_id"] for r in rows[:10]]),
+                        "candidate_rows": min(10, len(rows)),
+                        "params": json.dumps({"input": str(path)}),
+                    }
+                ],
+            )
+    write(root / recipe["validation"], validation)
+    args = Namespace(source=src, out=dst, base_manifest=run, study_dir=root, recipe=recipe_file)
+    publish_frozen(spark, args)
+    assert hashlib.sha256(src.read_bytes()).hexdigest() == original_hash
+    with closing(sqlite3.connect(src)) as old, closing(sqlite3.connect(dst)) as new:
+        for table in ("display_games", "users", "popular", "neighbors", "games"):
+            assert list(old.execute(f"SELECT * FROM {table}")) == list(
+                new.execute(f"SELECT * FROM {table}")
+            )
+        assert (
+            dict(old.execute("SELECT * FROM sections")).items()
+            <= dict(new.execute("SELECT * FROM sections")).items()
+        )
+    client = TestClient(create_app(dst))
+
+    def rec(**params):
+        return client.get("/api/recommendations", params={"user_id": "u", **params}).json()
+
+    assert [r["id"] for r in rec()["items"]] == [r["game_id"] for r in frozen]
+    assert rec()["context"] == "offline_holdout"
+    assert rec(algorithm="itemcf")["items"][0]["id"] == "0"
+    assert rec(diversify=True)["items"] == rec()["items"]
+    assert rec(diversify=True)["ranking"] == "frozen_mmr"
+    assert rec(algorithm="hybrid", diversify=True)["items"] == rec()["items"]
+    adjusted = rec(diversify=True, relevance=0, n=12)
+    assert adjusted["algorithm"] == "hybrid" and len(adjusted["items"]) == 12
+    assert adjusted["items"][1]["id"] == "2"  # Missing tags on game 1 incur the offline penalty.
+    assert rec(user_id="unknown")["fallback"] == "unknown_user"
+    reports = client.get("/api/experiments").json()
+    assert len([r for r in reports["metrics"] if r["stage"] == 2 and r["split"] == "test"]) == 3
+    assert (
+        len([r for r in reports["metrics"] if r["stage"] == 2 and r["split"] == "validation"]) == 5
+    )
+    assert reports["stage2"]["candidates"]["als_binary"]["params"]["rank"] == 32
+    with pytest.raises(FileExistsError):
+        publish_frozen(spark, args)
+    args.out = tmp_path / "rejected.sqlite"
+    test_file = root / recipe["tests"]["mmr"]
+    report = json.loads(test_file.read_text())
+    write(test_file, [{**report[0], "params": json.dumps({"input": str(paths["hybrid"])})}])
+    with pytest.raises(ValueError, match="test report"):
+        publish_frozen(spark, args)
+    write(test_file, report)
+    receipt = json.loads(paths["mmr"].read_text())
+    write(paths["mmr"], {**receipt, "signature": "stale"})
+    with pytest.raises(ValueError, match="incompatible mmr"):
+        publish_frozen(spark, args)
+    write(paths["mmr"], {**receipt, "params": {**receipt["params"], "missing_similarity": 0}})
+    with pytest.raises(ValueError, match="incompatible mmr"):
+        publish_frozen(spark, args)
+    write(paths["mmr"], receipt)
+    # A mismatch discovered after streaming candidates must leave no partial release.
+    last_count = validation[-1]["candidate_rows"]
+    validation[-1]["candidate_rows"] = last_count + 1
+    write(root / recipe["validation"], validation)
+    with pytest.raises(ValueError, match="row count"):
+        publish_frozen(spark, args)
+    validation[-1]["candidate_rows"] = last_count
+    write(root / recipe["validation"], validation)
+    assert not args.out.exists()
+    assert not list(tmp_path.glob(".stage2-*.sqlite"))

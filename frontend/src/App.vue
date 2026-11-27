@@ -12,14 +12,16 @@ const initialized = ref(false)
 const searched = ref(false)
 const profileBusy = ref(false)
 const tabs = ['数据总览', '游戏推荐', '用户画像', '游戏分析', '算法实验']
-const methods = {
+const stage2 = ref(null)
+const methods = computed(() => ({
+  ...(stage2.value ? { mmr: '冻结 RRF + MMR' } : {}),
   popularity: '热门推荐',
   itemcf: 'ItemCF',
   als_binary: 'ALS 二值',
   als_weighted: 'ALS 时长',
   content: '内容推荐',
-  hybrid: '混合推荐',
-}
+  hybrid: stage2.value ? '双路 RRF' : '混合推荐',
+}))
 const tab = ref(tabs[0])
 const status = ref('')
 const failure = ref('')
@@ -57,7 +59,7 @@ const analyses = {
 }
 const analysisRows = computed(() => stats.value[analysis.value] || [])
 const format = (value) => (value == null ? '—' : Number(value).toLocaleString('zh-CN'))
-const methodName = (key) => methods[key] ?? key.replace('mmr_', 'MMR λ=')
+const methodName = (key) => methods.value[key] ?? key.replace('mmr_', 'MMR λ=')
 
 async function api(path, parameters = {}) {
   const response = await fetch('/api/' + path + '?' + new URLSearchParams(parameters))
@@ -81,6 +83,8 @@ onMounted(async () => {
       api('users'),
     ])
     stats.value = summary
+    stage2.value = release.stage2
+    method.value = release.stage2?.default ?? 'hybrid'
     experiments.value = release.metrics
     hot.value = popular
     users.value = ids
@@ -110,10 +114,17 @@ async function recommend() {
   recommendationFailure.value = ''
   recommendations.value = diverse.value = null
   try {
-    applied.value = { ...params }
+    const showRrf =
+      params.algorithm === 'mmr' &&
+      params.relevance === stage2.value.candidates.mmr.params.lambda &&
+      params.n <= stage2.value.k
+    applied.value = { ...params, showRrf }
     ;[recommendations.value, diverse.value] = await Promise.all([
       api('recommendations', params),
-      api('recommendations', { ...params, diversify: true }),
+      api(
+        'recommendations',
+        showRrf ? { ...params, algorithm: 'hybrid' } : { ...params, diversify: true },
+      ),
     ])
   } catch (error) {
     recommendationFailure.value = error.message
@@ -121,6 +132,18 @@ async function recommend() {
     busy.value = false
   }
 }
+
+const comparedLists = computed(() => {
+  const stored = recommendations.value
+  if (!stored) return []
+  const alternate = diverse.value
+  const title = stored.ranking === 'frozen_mmr' ? '冻结榜单 · Top 10' : '候选原始排序'
+  if (applied.value.showRrf) {
+    return [[title, stored, alternate?.items], ['重排前 · 双路 RRF', alternate]]
+  }
+  const adjusted = applied.value.algorithm === 'mmr' ? '从双路 RRF 调节重排' : 'MMR 重排序'
+  return [[title, stored], [adjusted, alternate, stored.items]]
+})
 
 async function loadProfile() {
   const request = ++profileRequest
@@ -130,7 +153,7 @@ async function loadProfile() {
     profileBusy.value = true
     const [result, recs] = await Promise.all([
       api('users/' + encodeURIComponent(user.value.trim())),
-      api('recommendations', { user_id: user.value.trim(), algorithm: 'hybrid', n: 5 }),
+      api('recommendations', { user_id: user.value.trim(), n: 5 }),
     ])
     if (request === profileRequest) profileRecommendations.value = recs.items
     if (request === profileRequest) profile.value = result
@@ -218,6 +241,7 @@ async function showGame(id) {
       />
       <section v-if="tab === tabs[1]">
         <h2>游戏推荐</h2>
+        <p class="context">离线留出评价回放 · 候选可能包含该用户已拥有的游戏。</p>
         <form @submit.prevent="recommend">
           <label>用户 ID<input v-model="user" list="user-ids" required /></label>
           <label
@@ -250,18 +274,12 @@ async function showGame(id) {
           {{ applied.n }} · λ {{ applied.relevance }}
         </p>
         <div v-if="recommendations" class="columns">
-          <article
-            v-for="[title, result] in [
-              ['原始排序', recommendations],
-              ['MMR 重排序', diverse],
-            ]"
-            :key="title"
-          >
+          <article v-for="[title, result, original] in comparedLists" :key="title">
             <h3>{{ title }}</h3>
             <p v-if="!result?.items.length">暂无候选</p>
             <GameList
               :games="result?.items"
-              :original="result === diverse ? recommendations.items : undefined"
+              :original="original"
               :mode="status"
               @select="showGame"
             />
@@ -308,7 +326,8 @@ async function showGame(id) {
                 label="偏好类型游玩时长（分钟）"
               />
               <p v-else>没有可用于绘制类型偏好的元数据。</p>
-              <h3>个性化推荐</h3>
+              <h3>推荐回放</h3>
+              <p class="context">按历史留出划分展示，可能包含库中游戏。</p>
               <GameList :games="profileRecommendations" :mode="status" @select="showGame" />
             </section>
           </div>
@@ -400,7 +419,12 @@ async function showGame(id) {
           </article>
         </div>
       </section>
-      <ExperimentView v-if="tab === tabs[4]" :rows="experiments" :method-name="methodName" />
+      <ExperimentView
+        v-if="tab === tabs[4]"
+        :rows="experiments"
+        :stage-two="stage2"
+        :method-name="methodName"
+      />
     </template>
   </main>
 </template>
