@@ -95,22 +95,57 @@ try {
   await other.route('**/api/health?*', (r) =>
     r.fulfill({ json: { status: 'ready', mode: 'steam' } }),
   )
-  await other.route('**/api/games/72850?*', (r) =>
-    r.fulfill({ json: { id: '72850', title: null, genres: [], tags: [], train_players: 0 } }),
+  await other.route('**/api/games/*/similar?*', (r) => r.fulfill({ json: [] }))
+  await other.route(/\/api\/games\/(72850|570)\?/, (r) =>
+    r.fulfill({
+      json: {
+        id: new URL(r.request().url()).pathname.split('/').pop(),
+        title: null,
+        genres: [],
+        tags: [],
+        train_players: 0,
+      },
+    }),
   )
-  let image = false
-  await other.route('**/*.jpg', (r) => {
-    image ||= r.request().url().includes('/apps/72850/header.jpg')
+  const expectedSources = (id) => [
+    `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${id}/header.jpg`,
+    `https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${id}/header.jpg`,
+    `https://cdn.cloudflare.steamstatic.com/steam/apps/${id}/header.jpg`,
+  ]
+  const requests = []
+  let releaseFirst
+  const firstAttempt = new Promise((resolve) => (releaseFirst = resolve))
+  await other.route('https://**.steamstatic.com/**/header.jpg', async (r) => {
+    const target = r.request().url()
+    requests.push(target)
+    if (target === expectedSources('72850')[0]) await firstAttempt
+    if (target === expectedSources('570')[1])
+      return r.fulfill({
+        body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+        contentType: 'image/gif',
+      })
     return r.fulfill({ body: 'invalid image', contentType: 'image/jpeg' })
   })
+  const cover = other.locator('.detail-spread .cover')
   await other.goto(url + '/#/game/72850')
-  await other.locator('.detail-spread .cover').waitFor()
-  await other.waitForFunction(
-    () =>
-      document.querySelector('.detail-spread .cover') &&
-      !document.querySelector('.detail-spread img'),
-  )
-  assert(image)
+  await cover.locator('img').waitFor({ state: 'attached' })
+  const initialSize = await cover.boundingBox()
+  assert.equal(await cover.locator('.cover-print').count(), 0)
+  releaseFirst()
+  await cover.getByText('封面暂缺 / 72850').waitFor()
+  assert.deepEqual(requests, expectedSources('72850'))
+  assert.deepEqual(await cover.boundingBox(), initialSize)
+
+  await other.evaluate(() => (location.hash = '#/game/570'))
+  await cover.locator('img.loaded').waitFor()
+  assert.equal(await cover.locator('.cover-print').count(), 0)
+  const successfulSequence = [...expectedSources('72850'), ...expectedSources('570').slice(0, 2)]
+  assert.deepEqual(requests, successfulSequence)
+
+  await other.evaluate(() => (location.hash = '#/game/72850'))
+  await cover.getByText('封面暂缺 / 72850').waitFor()
+  assert.equal(await cover.locator('img').count(), 0)
+  assert.deepEqual(requests, successfulSequence)
   await other.route('**/api/health?*', (r) => r.fulfill({ json: { status: 'awaiting_release' } }))
   await other.reload()
   await other.getByRole('alert').waitFor()
