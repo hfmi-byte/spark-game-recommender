@@ -2,6 +2,7 @@
 
 import json
 import os
+import random
 import sqlite3
 from contextlib import closing, contextmanager
 from functools import lru_cache
@@ -136,10 +137,28 @@ def create_app(release: Path | None = None) -> FastAPI:
             ]
 
     @app.get("/api/users")
-    def users(limit: int = Query(20, ge=1, le=100)):
+    def users(
+        limit: int = Query(20, ge=1, le=100),
+        q: str = Query("", max_length=100),
+        sample: bool = False,
+    ):
         with database() as db:
+            if sample:
+                total = db.execute("SELECT count(*) FROM users").fetchone()[0]
+                if not total:
+                    return []
+                return [
+                    db.execute(
+                        "SELECT id FROM users ORDER BY id LIMIT 1 OFFSET ?",
+                        (random.randrange(total),),
+                    ).fetchone()[0]
+                ]
             return [
-                row[0] for row in db.execute("SELECT id FROM users ORDER BY id LIMIT ?", (limit,))
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM users WHERE instr(lower(id),lower(?))>0 ORDER BY id LIMIT ?",
+                    (q, limit),
+                )
             ]
 
     @app.get("/api/users/{user_id}")
@@ -254,6 +273,15 @@ def create_app(release: Path | None = None) -> FastAPI:
                 stat = path.stat()
                 stats["games_per_user_ranges"] = legacy_ranges((stat.st_ino, stat.st_mtime_ns))
             return {"mode": section(db, "manifest")["mode"], **stats}
+
+    @app.get("/api/performance")
+    def performance():
+        """Read separately published multi-node measurements when present in the snapshot."""
+        with database() as db:
+            row = db.execute(
+                "SELECT payload FROM sections WHERE id='cluster_performance'"
+            ).fetchone()
+            return json.loads(row[0]) if row else {"schema_version": 1, "runs": []}
 
     @app.get("/api/experiments")
     def experiments():

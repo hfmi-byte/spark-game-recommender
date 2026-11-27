@@ -1,0 +1,57 @@
+# 华为云双节点实验的声明元数据。运行计时与资源分布从 JSON 原始记录读取。
+[environment]
+provider = "华为云 ECS"
+ecs_instances = 2
+ecs_vcpus = 4
+ecs_ram_gib = 16
+hadoop = "3.5.0"
+spark = "4.0.2"
+python = "3.12.3"
+namenodes = 1
+datanodes = 2
+spark_masters = 1
+max_workers = 2
+worker_cores = 3
+worker_memory_gib = 8
+hdfs_replication = 2
+shuffle_partitions = 64
+shared_training_split = true
+
+[itemcf]
+history_cap = 50
+neighbors = 50
+
+[als]
+feedback = "binary"
+rank = 32
+alpha = 10
+regParam = 0.01
+maxIter = 10
+seed = 42
+numUserBlocks = 8
+numItemBlocks = 8
+
+[output_counts]
+itemcf_rows = 372627
+als_users = 68403
+als_items = 10041
+
+[groups.A]
+nodes = 1
+cores = 1
+repeats = 3
+
+[groups.B]
+nodes = 1
+cores = 3
+repeats = 3
+
+[groups.C]
+nodes = 2
+cores = 3
+repeats = 6
+
+[groups.D]
+nodes = 2
+cores = 6
+repeats = 3

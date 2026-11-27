@@ -58,6 +58,10 @@ def test_api_reads_release_and_falls_back(tmp_path):
     assert client.get("/api/health").json() == {"status": "ready", "mode": "synthetic"}
     assert client.get("/api/games?q=demo").json()[0]["id"] == "a"
     assert client.get("/api/games/missing").status_code == 404
+    assert client.get("/api/users?q=U").json() == ["u"]
+    assert client.get("/api/users?q=absent").json() == []
+    assert client.get("/api/users?sample=true").json() == ["u"]
+    assert client.get("/api/performance").json() == {"schema_version": 1, "runs": []}
     assert client.get("/api/users/u").json()["owned"] == 1
     assert client.get("/api/users/missing").status_code == 404
     assert client.get("/api/recommendations?user_id=u&n=0").status_code == 422
