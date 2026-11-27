@@ -4,7 +4,7 @@
 
 Spark-Based Hybrid Game Recommendation and User Behavior Analytics Platform
 
-本课程项目使用 Spark 清洗 Steam 拥有记录和游戏元数据，离线生成多路推荐、质量统计及算法比较结果。FastAPI 读取发布快照，Vue 3 和 ECharts 提供数据总览、推荐对比、用户画像、游戏分析和算法实验五个页面。
+本课程项目使用 Spark 清洗 Steam 拥有记录和游戏元数据，离线生成多路推荐、质量统计及算法比较结果。FastAPI 读取发布快照，Vue 3 和 ECharts 提供游戏探索与研究工作台，支持玩家回放、目录检索、策略对比及分阶段实验分析。
 
 ## 当前可运行流程
 
@@ -87,7 +87,7 @@ docs/                            架构、数据契约、评价、部署与答�
 
 ## 参数调优与界面验收
 
-第二阶段的 `study` 命令读取已有 split、近邻和候选，独立运行验证集实验、消融与重排。ECS 命令、候选清单、复用条件和最终测试步骤见[第二阶段实验指南](docs/stage-two.md)。五页改版前后截图及 Playwright 操作见[界面验收](docs/ui-review.md)。
+第二阶段的 `study` 命令读取已有 split、近邻和候选，独立运行验证集实验、消融与重排。ECS 命令、候选清单、复用条件和最终测试步骤见[第二阶段实验指南](docs/stage-two.md)。当前八个视图的截图、Chromium 回归及 ECS 预览步骤见[游谱产品设计与验收](docs/product-workbench.md)。
 
 ## 更新展示名称及商店元数据
 

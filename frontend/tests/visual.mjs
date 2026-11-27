@@ -1,99 +1,122 @@
-// Run from repository root against a live synthetic API and Vite instance.
+// Use a live synthetic snapshot with profile history and neighbors.
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
-
 const url = process.env.UI_URL || 'http://127.0.0.1:4175'
-const directory = process.env.SCREENSHOTS || 'docs/screens'
-await mkdir(directory, { recursive: true })
-const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-})
+const dir = process.env.SCREENSHOTS || 'artifacts/ui-acceptance'
+await mkdir(dir, { recursive: true })
+const b = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' })
 try {
-  const page = await browser.newPage()
-  const errors = []
-  page.on('pageerror', (e) => errors.push(e.message))
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') errors.push(msg.text())
+  const p = await b.newPage(),
+    errors = [],
+    external = []
+  p.on('pageerror', (e) => errors.push(e.message))
+  p.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
   })
-  page.on('request', (req) =>
-    assert(!req.url().includes('steamstatic.com'), 'synthetic cover request'),
-  )
+  p.on('request', (r) => {
+    if (r.url().includes('steamstatic.com')) external.push(r.url())
+  })
   for (const [width, height] of [
     [1440, 900],
     [1920, 1080],
     [390, 844],
   ]) {
-    await page.setViewportSize({ width, height })
-    await page.goto(url)
-    const nav = (name) =>
-      page.getByRole('navigation').getByRole('button', { name, exact: true }).click()
-    async function capture(name) {
-      await page.evaluate(() => scrollTo(0, 0))
-      await page.waitForTimeout(200)
+    await p.setViewportSize({ width, height })
+    const nav = (name) => p.getByRole('navigation').getByRole('link', { name, exact: true }).click()
+    async function snap(key) {
+      await p.evaluate(() => document.fonts.ready)
+      await p.waitForTimeout(180)
       assert(
-        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-        name + ' overflow',
+        await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        key + ' overflow',
       )
-      if (width === 1440) await page.screenshot({ path: directory + '/after-' + name + '.png' })
+      if (width === 1440 || (width === 390 && key === 'replay'))
+        await p.screenshot({ path: dir + '/' + key + (width === 390 ? '-mobile' : '') + '.png' })
     }
-    await page.getByText('合成数据演示', { exact: true }).waitFor()
-    await page.locator('.catalog li').first().waitFor()
-    await capture('overview')
-    await nav('游戏推荐')
-    await page.locator('.catalog li').first().waitFor()
-    await page.getByLabel('推荐算法').selectOption('als_binary')
-    await page.getByRole('button', { name: '比较推荐' }).click()
-    await page.locator('.columns .catalog').nth(1).locator('li').first().waitFor()
-    await capture('recommendations')
-    await nav('用户画像')
-    await page.getByRole('heading', { name: 'demo-01' }).waitFor()
-    await page.locator('.catalog li').first().waitFor()
-    await capture('profile')
-    await nav('游戏分析')
-    await page.getByLabel('标题或游戏 ID').fill('1000')
-    await page.getByRole('button', { name: '搜索', exact: true }).click()
-    await page.locator('.matches button').first().click()
-    await page.getByLabel('相似度来源').selectOption('content')
-    await page.locator('#detail .catalog li').first().waitFor()
-    await capture('games')
+    await p.goto(url)
+    await p.getByText('合成数据演示', { exact: true }).waitFor()
+    await p.locator('.catalog li').first().waitFor()
+    await snap('overview')
+    await p.getByRole('button', { name: '每款玩家数' }).click()
+    await p.getByRole('img', { name: '游戏数', exact: true }).waitFor()
+    await nav('个性化推荐')
+    await p.locator('.tile').first().waitFor()
+    assert.equal(await p.getByLabel('候选策略').count(), 0)
+    await snap('replay')
+    await p.locator('.tile').first().click()
+    await p.locator('.detail-spread').waitFor()
+    await p.getByLabel('相似度来源').selectOption('content')
+    await p.locator('.shelf .tile').first().waitFor()
+    await snap('detail')
+    await p.getByText('← 返回上一页').click()
+    await p.getByRole('heading', { name: '个性化推荐', exact: true }).waitFor()
+    await nav('玩家画像')
+    await p.getByRole('heading', { name: '玩家画像', exact: true }).waitFor()
+    await p.getByLabel('搜索玩家 ID').fill('demo-02')
+    await p.locator('.picker-results').getByRole('button', { name: 'demo-02', exact: true }).click()
+    await p.locator('.player-summary h2').filter({ hasText: 'demo-02' }).waitFor()
+    await snap('profile')
+    const [response] = await Promise.all([
+      p.waitForResponse((r) => r.url().includes('/api/users?sample=true')),
+      p.getByRole('button', { name: '随机玩家' }).click(),
+    ])
+    const [sampled] = await response.json()
+    await p.locator('.player-summary h2').filter({ hasText: sampled }).waitFor()
+    await nav('游戏目录')
+    await p.locator('.tile').first().waitFor()
+    await snap('discover')
+    await p.getByLabel('标题或 AppID').fill('1000')
+    await p.getByRole('button', { name: '搜索', exact: true }).click()
+    await p.waitForURL('**/discover?q=1000')
+    await p.locator('.tile[href="#/game/1000"]').click()
+    await p.locator('.detail-spread').waitFor()
+    await p.goBack()
+    assert.equal(await p.getByLabel('标题或 AppID').inputValue(), '1000')
+    await nav('推荐策略对比')
+    await p.locator('.compare ol').nth(1).locator('li').first().waitFor()
+    await p.getByLabel('候选策略').selectOption('als_binary')
+    await p.getByLabel('相关性权重', { exact: true }).fill('0.1')
+    await p.locator('.exits').waitFor()
+    await snap('strategy')
+    await p.getByRole('button', { name: '恢复默认配置' }).click()
+    assert.equal(await p.getByLabel('候选策略').inputValue(), 'hybrid')
     await nav('算法实验')
-    await page.getByLabel('评价指标').selectOption('ild')
-    await page.locator('tbody tr').nth(8).waitFor()
-    await capture('experiments')
-    await page.getByLabel('数据划分').selectOption('test')
-    assert.equal(await page.locator('tbody tr').count(), 9)
+    await p.locator('tbody tr').nth(1).waitFor()
+    await p.getByLabel('数据划分').selectOption('test')
+    await snap('baseline')
+    await nav('分布式性能')
+    await p.getByRole('heading', { name: '等待多节点实验' }).waitFor()
+    await snap('performance')
   }
-  // Exercise a titleless numeric AppID cover with a deliberately undecodable image.
-  // This separate page never sends a request to a Steam image server.
-  const fallback = await browser.newPage()
-  await fallback.route('**/api/health?*', (route) =>
-    route.fulfill({ json: { status: 'ready', mode: 'steam' } }),
-  )
-  await fallback.route('**/api/popular?*', async (route) => {
-    const response = await route.fetch()
-    const rows = await response.json()
-    rows[0] = { ...rows[0], id: '72850', title: null }
-    await route.fulfill({ json: rows })
-  })
-  const images = new Set()
-  await fallback.route('**/*.jpg', (route) => {
-    images.add(route.request().url())
-    return route.fulfill({ status: 200, contentType: 'image/jpeg', body: 'unavailable' })
-  })
-  await fallback.goto(url)
-  await fallback.locator('.catalog li').nth(1).waitFor()
-  await fallback.waitForFunction(() => !document.querySelector('.catalog img'))
-  assert([...images].some((url) => url.endsWith('/apps/72850/header.jpg')))
-  const cover = await fallback.locator('.cover').first().boundingBox()
-  assert(cover.width > 0 && cover.height > 0)
-  await fallback.route('**/api/health?*', (route) =>
-    route.fulfill({ json: { status: 'awaiting_release' } }),
-  )
-  await fallback.reload()
-  await fallback.getByRole('alert').waitFor()
+  assert.deepEqual(external, [])
   assert.deepEqual(errors, [])
-  console.log('Five views, three viewports, synthetic cover isolation, zero console errors.')
+  const other = await b.newPage()
+  await other.route('**/api/health?*', (r) =>
+    r.fulfill({ json: { status: 'ready', mode: 'steam' } }),
+  )
+  await other.route('**/api/games/72850?*', (r) =>
+    r.fulfill({ json: { id: '72850', title: null, genres: [], tags: [], train_players: 0 } }),
+  )
+  let image = false
+  await other.route('**/*.jpg', (r) => {
+    image ||= r.request().url().includes('/apps/72850/header.jpg')
+    return r.fulfill({ body: 'invalid image', contentType: 'image/jpeg' })
+  })
+  await other.goto(url + '/#/game/72850')
+  await other.locator('.detail-spread .cover').waitFor()
+  await other.waitForFunction(
+    () =>
+      document.querySelector('.detail-spread .cover') &&
+      !document.querySelector('.detail-spread img'),
+  )
+  assert(image)
+  await other.route('**/api/health?*', (r) => r.fulfill({ json: { status: 'awaiting_release' } }))
+  await other.reload()
+  await other.getByRole('alert').waitFor()
+  console.log(
+    'Eight views × three viewports, search/random, detail return, rank comparison, empty release and cover fallback passed.',
+  )
 } finally {
-  await browser.close()
+  await b.close()
 }

@@ -1,13 +1,27 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { init, use } from 'echarts/core'
-import { BarChart } from 'echarts/charts'
-import { GridComponent, TooltipComponent } from 'echarts/components'
+import { BarChart, LineChart, ScatterChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
-use([BarChart, GridComponent, TooltipComponent, CanvasRenderer])
+use([
+  LineChart,
+  ScatterChart,
+  BarChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  CanvasRenderer,
+])
 
-const props = defineProps({ labels: Array, values: Array, label: String, horizontal: Boolean })
+const props = defineProps({
+  labels: Array,
+  values: Array,
+  label: String,
+  horizontal: Boolean,
+  option: Object,
+})
 const container = ref()
 let chart
 let observer
@@ -32,6 +46,7 @@ function draw() {
   }
   chart?.setOption(
     {
+      color: ['#74c9cf', '#e6bb80', '#9caee4', '#dd989b'],
       animation: false,
       textStyle: { color: '#c4d2dd' },
       grid: { left: props.horizontal ? 5 : 4, right: 18, top: 10, bottom: 6, containLabel: true },
@@ -44,9 +59,10 @@ function draw() {
           type: 'bar',
           data: props.values,
           barMaxWidth: 44,
-          itemStyle: { color: '#84aec6' },
+          itemStyle: { color: '#73bac1' },
         },
       ],
+      ...props.option,
     },
     { notMerge: true },
   )
@@ -57,7 +73,7 @@ onMounted(() => {
   observer.observe(container.value)
   draw()
 })
-watch(() => [props.labels, props.values, props.label, props.horizontal], draw)
+watch(() => [props.labels, props.values, props.label, props.horizontal, props.option], draw)
 onBeforeUnmount(() => {
   observer?.disconnect()
   chart?.dispose()

@@ -1,35 +1,35 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 const props = defineProps({ game: Object, mode: String })
-const failed = ref(false)
-const loaded = ref(false)
+const state = ref('loading')
+const id = computed(() => String(props.game.id))
 const url = computed(() =>
-  props.mode === 'steam' &&
-  /^[1-9][0-9]{0,9}$/.test(props.game.id) &&
-  Number(props.game.id) <= 4294967295
+  props.mode === 'steam' && /^[1-9]\d{0,9}$/.test(id.value) && +id.value <= 4294967295
     ? 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' +
-      props.game.id +
+      id.value +
       '/header.jpg'
     : '',
 )
-watch(url, () => {
-  failed.value = false
-  loaded.value = false
-})
+watch(url, () => (state.value = 'loading'))
+const tone = computed(
+  () => Array.from(id.value).reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0) % 6,
+)
 </script>
 <template>
-  <div class="cover" :aria-label="game.title || game.id">
-    <i aria-hidden="true"></i><span>{{ game.id }}</span>
+  <div class="cover" :class="'tone-' + tone">
+    <div class="cover-print" aria-hidden="true">
+      <i></i><b>{{ id.slice(-4) }}</b
+      ><small>{{ mode === 'synthetic' ? '合成样本' : '封面暂缺' }} / {{ id }}</small>
+    </div>
     <img
-      v-if="url && !failed"
+      v-if="url && state !== 'error'"
       :src="url"
       alt=""
-      :title="'当前 Steam CDN 封面 · AppID ' + game.id"
       loading="lazy"
       referrerpolicy="no-referrer"
-      :class="{ loaded }"
-      @load="loaded = true"
-      @error="failed = true"
+      :class="{ loaded: state === 'loaded' }"
+      @load="state = 'loaded'"
+      @error="state = 'error'"
     />
   </div>
 </template>
