@@ -42,11 +42,24 @@ const related = resource(
             steam_games: '历史游戏目录',
             'items.item_name': '历史拥有记录',
             steam_store_appdetails: 'Steam 商店',
+            wikidata: 'Wikidata',
           }[data.title_source] || '未收录'
         }}
+        <span v-if="data.genre_source === 'wikidata'"> · 类型来自 Wikidata</span>
         · 封面来自当前 Steam 素材
         <span v-if="data.store_date">· 商店资料 {{ data.store_date.slice(0, 10) }}</span>
-      </p></template
+      </p>
+      <div v-if="data.wikidata" class="caption">
+        <a :href="'https://www.wikidata.org/wiki/' + data.wikidata.qid"
+          >Wikidata {{ data.wikidata.qid }}</a
+        >
+        <p v-if="data.wikidata.release_dates.length">
+          发布日期 · {{ data.wikidata.release_dates.join(' / ') }}
+        </p>
+        <p v-if="data.wikidata.developers.length">
+          开发商 · {{ data.wikidata.developers.join(' / ') }}
+        </p>
+      </div></template
     ></LoadState
   >
   <div class="sect">

@@ -57,6 +57,24 @@ def create_app(release: Path | None = None) -> FastAPI:
             else:
                 projection = """SELECT *, CASE WHEN length(trim(title))>0 THEN 'steam_games' END
                     AS title_source, 'steam_games' AS genre_source, NULL AS store_date FROM games"""
+            external = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='wikidata_games'"
+            ).fetchone()
+            if external:
+                db.execute("CREATE TEMP VIEW base_catalog AS " + projection)
+                projection = """SELECT g.id, coalesce(w.title,g.title) AS title,
+                    coalesce(w.genres,g.genres) AS genres, g.tags,
+                    CASE WHEN w.title IS NULL THEN g.title_source ELSE 'wikidata' END
+                        AS title_source,
+                    CASE WHEN w.genres IS NULL THEN g.genre_source ELSE 'wikidata' END
+                        AS genre_source,
+                    g.store_date FROM base_catalog g LEFT JOIN wikidata_games w USING(id)
+                    UNION ALL
+                    SELECT id,title,genres,'[]',
+                        CASE WHEN title IS NOT NULL THEN 'wikidata' END,
+                        CASE WHEN genres IS NOT NULL THEN 'wikidata' END,NULL FROM wikidata_games
+                    WHERE NOT EXISTS (SELECT 1 FROM base_catalog g WHERE g.id=wikidata_games.id)
+                """
             db.execute("CREATE TEMP VIEW catalog AS " + projection)
             yield db
 
@@ -117,7 +135,18 @@ def create_app(release: Path | None = None) -> FastAPI:
                     "tags": [],
                     "train_players": players,
                 }
-            return {**visible(item(row)), "train_players": players}
+            detail = {**visible(item(row)), "train_players": players}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='wikidata_games'").fetchone():
+                evidence = db.execute(
+                    "SELECT qid,release_dates,developers FROM wikidata_games WHERE id=?", (game_id,)
+                ).fetchone()
+                if evidence:
+                    detail["wikidata"] = {
+                        "qid": evidence["qid"],
+                        "release_dates": json.loads(evidence["release_dates"]),
+                        "developers": json.loads(evidence["developers"]),
+                    }
+            return detail
 
     @app.get("/api/games/{game_id}/similar")
     def similar(
@@ -272,6 +301,18 @@ def create_app(release: Path | None = None) -> FastAPI:
             elif "games_per_user" in stats:
                 stat = path.stat()
                 stats["games_per_user_ranges"] = legacy_ranges((stat.st_ino, stat.st_mtime_ns))
+            external = db.execute("SELECT payload FROM sections WHERE id='wikidata'").fetchone()
+            if external:
+                layer = json.loads(external[0])
+                previous = stats.get("display_coverage", {})
+                stats.update(
+                    genres=layer["genres"],
+                    display_coverage={
+                        **previous,
+                        "before": previous.get("before", layer["report"]["training_catalog"]),
+                        "after": layer["report"]["display"]["after"],
+                    },
+                )
             return {"mode": section(db, "manifest")["mode"], **stats}
 
     @app.get("/api/performance")

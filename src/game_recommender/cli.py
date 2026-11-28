@@ -16,6 +16,7 @@ from game_recommender.analytics.behavior import distributions, profiles
 from game_recommender.config import load_settings
 from game_recommender.evaluation.metrics import evaluate
 from game_recommender.evaluation.split import split_interactions
+from game_recommender.preprocessing import wikidata as wikidata_etl
 from game_recommender.preprocessing.steam import export_names, preprocess
 from game_recommender.ranking.hybrid import fuse, rerank
 from game_recommender.recommenders.spark import (
@@ -200,6 +201,10 @@ def main() -> None:
     names.add_argument("--items", required=True)
     names.add_argument("--output", required=True)
     names.add_argument("--owned", help="cleaned owned Parquet from the same items release")
+    wikidata = subparsers.add_parser("preprocess-wikidata")
+    for flag in ("records", "processed", "output"):
+        wikidata.add_argument("--" + flag, required=True)
+    wikidata.add_argument("--report", required=True, type=Path)
     run = subparsers.add_parser("experiment")
     prepare = subparsers.add_parser("prepare-study")
     for command in (prepare, run):
@@ -224,6 +229,8 @@ def main() -> None:
     try:
         if args.command == "preprocess":
             preprocess(spark, args.items, args.games, args.output)
+        elif args.command == "preprocess-wikidata":
+            wikidata_etl.preprocess(spark, args.records, args.processed, args.output, args.report)
         elif args.command == "item-names":
             export_names(spark, args.items, args.output, args.owned)
         elif args.command == "publish-stage2":

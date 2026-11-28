@@ -96,3 +96,5 @@ docs/                            架构、数据契约、评价、部署与答�
 使用 `publish-stage2` 从冻结清单和既有 HDFS Parquet 独立发布第二阶段推荐回放。发布输入、ECS 命令、验证集和测试集验数及回滚步骤见[第二阶段快照发布指南](docs/stage-two-release.md)。
 
 使用 `python -m game_recommender.performance` 将双节点 Spark 原始运行 JSON 发布到新 SQLite 快照。导入、验数和切换步骤见[双节点性能报告指南](docs/cluster-performance.md)。
+
+Wikidata 展示补全可按历史目录缺失的 AppID 独立采集，经过 Spark 规范化和审计后发布为新快照。[Wikidata 采集、发布与回滚指南](docs/wikidata-enrichment.md)

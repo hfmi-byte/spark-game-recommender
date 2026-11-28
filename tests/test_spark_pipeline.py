@@ -628,3 +628,51 @@ def test_frozen_publication_replays_signed_ranks_and_preserves_snapshot(spark, t
     write(root / recipe["validation"], validation)
     assert not args.out.exists()
     assert not list(tmp_path.glob(".stage2-*.sqlite"))
+
+
+def test_wikidata_preprocessing_joins_and_detects_conflicting_entities(spark, tmp_path):
+    import json
+
+    from game_recommender.preprocessing.wikidata import preprocess as preprocess_wikidata
+
+    processed = tmp_path / "processed"
+    spark.createDataFrame([("10",)], "game_id string").write.parquet(str(processed / "games"))
+    spark.createDataFrame(
+        [("a", "10", 3), ("a", "20", 2), ("a", "30", 0), ("b", "20", 7)],
+        "user_id string,game_id string,playtime_minutes long",
+    ).write.parquet(str(processed / "owned"))
+    raw = tmp_path / "wikidata.jsonl"
+    evidence = {
+        "appid": " 20 ",
+        "qids": ["Q20", "Q20"],
+        "status": "matched",
+        "source": "wikidata",
+        "title": "  Test  title ",
+        "genres": ["Strategy", " strategy ", None],
+        "release_dates": ["2020-01-01T00:00:00Z", "2020-02-31", "", None],
+        "developers": ["Foo ", ""],
+    }
+    raw.write_text(
+        "".join(
+            json.dumps(row) + "\n"
+            for row in (
+                evidence,
+                evidence,
+                {**evidence, "appid": "30", "qids": ["Q30"]},
+                {**evidence, "appid": "30", "qids": ["Q31"]},
+            )
+        )
+    )
+    report = tmp_path / "report"
+    destination = tmp_path / "result"
+    preprocess_wikidata(spark, str(raw), str(processed), str(destination), report)
+    rows = {row.appid: row for row in spark.read.parquet(str(destination / "candidates")).collect()}
+    assert (rows["20"].owners, rows["20"].positive) == (2, 2)
+    assert rows["20"].title == "Test title" and rows["20"].genres == ["strategy"]
+    assert rows["20"].release_dates == ["2020-01-01"] and rows["20"].developers == ["Foo"]
+    assert rows["30"].status == "ambiguous" and rows["30"].qids == ["Q30", "Q31"]
+    assert rows["30"].title is None and rows["30"].genres == []
+    audit = json.loads((report / "audit.json").read_text())
+    assert audit["input_rows"] == 4 and audit["candidate_rows"] == 2
+    assert audit["metadata_matches"] == 1 and audit["positive_count"] == 3
+    assert audit["statuses"]["ambiguous"] == 1
